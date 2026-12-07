@@ -22,6 +22,11 @@ namespace {
 constexpr wchar_t kHostWindowClass[] = L"NppMarkdownFeaturesWebViewHost";
 constexpr UINT kRunCommand = WM_APP + 1;
 
+constexpr UINT kSciSetHScrollBar = 2130;
+constexpr UINT kSciGetHScrollBar = 2131;
+constexpr UINT kSciSetVScrollBar = 2280;
+constexpr UINT kSciGetVScrollBar = 2281;
+
 std::wstring Utf8HtmlToWide(const std::string& html) {
     return Utf8ToWide(html);
 }
@@ -145,6 +150,7 @@ bool WebViewHost::ShowHtml(HWND scintillaParent, const std::string& html, const 
     if (!EnsureHostWindow(scintillaParent)) {
         return false;
     }
+    HideEditorScrollbars(scintillaParent);
     ::ShowWindow(hostWindow_, SW_SHOW);
     ::SetTimer(hostWindow_, 1, 250, nullptr);
     Resize();
@@ -165,6 +171,7 @@ ScrollTarget WebViewHost::Hide() {
         }
         ::ShowWindow(hostWindow_, SW_HIDE);
     }
+    RestoreEditorScrollbars();
     return lastScrollTarget_;
 }
 
@@ -221,6 +228,7 @@ void WebViewHost::Resize() {
 }
 
 void WebViewHost::Destroy() {
+    RestoreEditorScrollbars();
     if (controller_) {
         controller_->Close();
     }
@@ -232,6 +240,29 @@ void WebViewHost::Destroy() {
         ::DestroyWindow(hostWindow_);
         hostWindow_ = nullptr;
     }
+}
+
+void WebViewHost::HideEditorScrollbars(HWND scintilla) {
+    if (scintilla == scrollbarsHiddenOn_) {
+        return;
+    }
+    RestoreEditorScrollbars();
+    savedVScrollBar_ = ::SendMessage(scintilla, kSciGetVScrollBar, 0, 0) != 0;
+    savedHScrollBar_ = ::SendMessage(scintilla, kSciGetHScrollBar, 0, 0) != 0;
+    ::SendMessage(scintilla, kSciSetVScrollBar, FALSE, 0);
+    ::SendMessage(scintilla, kSciSetHScrollBar, FALSE, 0);
+    scrollbarsHiddenOn_ = scintilla;
+}
+
+void WebViewHost::RestoreEditorScrollbars() {
+    if (scrollbarsHiddenOn_ == nullptr) {
+        return;
+    }
+    if (::IsWindow(scrollbarsHiddenOn_)) {
+        ::SendMessage(scrollbarsHiddenOn_, kSciSetVScrollBar, savedVScrollBar_ ? TRUE : FALSE, 0);
+        ::SendMessage(scrollbarsHiddenOn_, kSciSetHScrollBar, savedHScrollBar_ ? TRUE : FALSE, 0);
+    }
+    scrollbarsHiddenOn_ = nullptr;
 }
 
 bool WebViewHost::EnsureHostWindow(HWND scintillaParent) {
