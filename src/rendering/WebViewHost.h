@@ -37,8 +37,15 @@ private:
     void ApplyPendingScroll();
     void CaptureScrollRatio();
     void SetWebViewCreationErrorShown();
+    // The host is a child of Scintilla and only covers its client area, so the
+    // editor's own scrollbars would show beside the WebView's; hide them while shown.
+    void HideEditorScrollbars(HWND scintilla);
+    void RestoreEditorScrollbars();
 
     HWND parentScintilla_{};
+    HWND scrollbarsHiddenOn_{};
+    bool savedVScrollBar_{true};
+    bool savedHScrollBar_{true};
     HWND hostWindow_{};
     std::wstring sourcePath_{};
     std::wstring pendingHtml_{};
