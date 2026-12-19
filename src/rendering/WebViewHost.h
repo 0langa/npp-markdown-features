@@ -18,6 +18,8 @@ public:
     WebViewHost(const WebViewHost&) = delete;
     WebViewHost& operator=(const WebViewHost&) = delete;
 
+    void SetCommandTarget(HWND window, int toggleCommand);
+    bool IsVisibleFor(HWND scintilla) const;
     bool ShowHtml(HWND scintillaParent, const std::string& html, const std::wstring& sourcePath, const ScrollTarget& scrollTarget);
     ScrollTarget Hide();
     ScrollTarget LastScrollTarget() const;
@@ -33,6 +35,7 @@ public:
 private:
     bool EnsureHostWindow(HWND scintillaParent);
     bool EnsureWebView();
+    void HandleAccelerator(ICoreWebView2AcceleratorKeyPressedEventArgs* args);
     void NavigatePendingHtml();
     void ApplyPendingScroll();
     void CaptureScrollRatio();
@@ -40,6 +43,9 @@ private:
 
     HWND parentScintilla_{};
     HWND hostWindow_{};
+    HWND commandTarget_{};
+    int toggleCommand_{};
+    LRESULT previewBuffer_{};
     std::wstring sourcePath_{};
     std::wstring pendingHtml_{};
     std::wstring userDataFolder_{};

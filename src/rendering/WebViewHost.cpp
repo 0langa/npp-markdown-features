@@ -1,6 +1,8 @@
 #include "rendering/WebViewHost.h"
 
 #include "core/Strings.h"
+#include "plugin/NppApi.h"
+#include "plugin/PreviewCommands.h"
 #include "plugin/PluginResources.h"
 #include "rendering/WebViewUserDataFolder.h"
 
@@ -18,6 +20,7 @@ namespace nmf {
 namespace {
 
 constexpr wchar_t kHostWindowClass[] = L"NppMarkdownFeaturesWebViewHost";
+constexpr UINT kRunCommand = WM_APP + 1;
 
 std::wstring Utf8HtmlToWide(const std::string& html) {
     return Utf8ToWide(html);
@@ -95,8 +98,45 @@ WebViewHost::~WebViewHost() {
     Destroy();
 }
 
+void WebViewHost::SetCommandTarget(HWND window, int toggleCommand) {
+    commandTarget_ = window;
+    toggleCommand_ = toggleCommand;
+}
+
+bool WebViewHost::IsVisibleFor(HWND scintilla) const {
+    return parentScintilla_ == scintilla && hostWindow_ && ::IsWindowVisible(hostWindow_);
+}
+
+void WebViewHost::HandleAccelerator(ICoreWebView2AcceleratorKeyPressedEventArgs* args) {
+    COREWEBVIEW2_KEY_EVENT_KIND kind{};
+    UINT key{};
+    if (!args || !commandTarget_ || !IsVisibleFor(parentScintilla_)
+        || FAILED(args->get_KeyEventKind(&kind)) || kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+        || FAILED(args->get_VirtualKey(&key))) {
+        return;
+    }
+
+    const auto down = [](int vk) { return (::GetKeyState(vk) & 0x8000) != 0; };
+    const bool ctrl = down(VK_CONTROL), shift = down(VK_SHIFT), alt = down(VK_MENU);
+    UINT command = preview::Shortcut(key, ctrl, shift, alt);
+    npp::ShortcutKey toggle{};
+    if (::SendMessage(commandTarget_, npp::NPPM_GETSHORTCUTBYCMDID, toggleCommand_, reinterpret_cast<LPARAM>(&toggle))
+        && toggle._key == key && toggle._isCtrl == ctrl && toggle._isShift == shift && toggle._isAlt == alt) {
+        command = toggleCommand_;
+    }
+    if (!command) return;
+
+    // WebView2 blocks synchronous browser calls during this callback. Defer the
+    // command, and never close another tab if the active buffer changed meanwhile.
+    args->put_Handled(TRUE);
+    COREWEBVIEW2_PHYSICAL_KEY_STATUS status{};
+    if (SUCCEEDED(args->get_PhysicalKeyStatus(&status)) && status.WasKeyDown) return;
+    ::PostMessage(hostWindow_, kRunCommand, command, previewBuffer_);
+}
+
 bool WebViewHost::ShowHtml(HWND scintillaParent, const std::string& html, const std::wstring& sourcePath, const ScrollTarget& scrollTarget) {
     parentScintilla_ = scintillaParent;
+    previewBuffer_ = ::SendMessage(commandTarget_, npp::NPPM_GETCURRENTBUFFERID, 0, 0);
     sourcePath_ = sourcePath;
     highlightPending_ = html.find("<pre") != std::string::npos;
     pendingHtml_ = Utf8HtmlToWide(html);
@@ -119,6 +159,10 @@ ScrollTarget WebViewHost::Hide() {
     CaptureScrollRatio();
     if (hostWindow_ != nullptr) {
         ::KillTimer(hostWindow_, 1);
+        const auto focus = ::GetFocus();
+        if (focus == hostWindow_ || ::IsChild(hostWindow_, focus)) {
+            ::SetFocus(parentScintilla_);
+        }
         ::ShowWindow(hostWindow_, SW_HIDE);
     }
     return lastScrollTarget_;
@@ -169,7 +213,8 @@ void WebViewHost::Resize() {
     }
     RECT rect{};
     ::GetClientRect(parentScintilla_, &rect);
-    ::SetWindowPos(hostWindow_, HWND_TOP, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_SHOWWINDOW);
+    // A delayed controller creation or timer must not reopen a dismissed preview.
+    ::SetWindowPos(hostWindow_, HWND_TOP, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOACTIVATE);
     if (controller_) {
         controller_->put_Bounds(rect);
     }
@@ -248,6 +293,14 @@ bool WebViewHost::EnsureWebView() {
                                 return S_OK;
                             }
                             controller_ = controller;
+                            EventRegistrationToken keyToken{};
+                            controller_->add_AcceleratorKeyPressed(
+                                Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+                                    [this](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
+                                        HandleAccelerator(args);
+                                        return S_OK;
+                                    }).Get(),
+                                &keyToken);
                             controller_->put_ZoomFactor(zoomFactor_);
                             EventRegistrationToken zoomToken{};
                             controller_->add_ZoomFactorChanged(
@@ -443,6 +496,13 @@ LRESULT CALLBACK WebViewHost::WindowProc(HWND hwnd, UINT message, WPARAM wParam,
         ::SetWindowLongPtr(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
     }
     auto* self = reinterpret_cast<WebViewHost*>(::GetWindowLongPtr(hwnd, GWLP_USERDATA));
+    if (self && message == kRunCommand) {
+        if (lParam && lParam == self->previewBuffer_ && ::IsWindowVisible(hwnd) && ::IsWindowEnabled(self->commandTarget_)
+            && lParam == ::SendMessage(self->commandTarget_, npp::NPPM_GETCURRENTBUFFERID, 0, 0)) {
+            ::SendMessage(self->commandTarget_, WM_COMMAND, wParam, 0);
+        }
+        return 0;
+    }
     if (self != nullptr && (message == WM_SIZE || message == WM_TIMER)) {
         if (message == WM_TIMER && wParam != 1) {
             return ::DefWindowProc(hwnd, message, wParam, lParam);

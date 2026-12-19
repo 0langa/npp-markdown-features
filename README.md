@@ -7,7 +7,13 @@
 
 An all-in-one Markdown plugin for Notepad++ — rendering, navigation, editing assistance, tables, links, export, and cleanup in a single native plugin with one menu and one settings file.
 
-Version **1.0.1** · Windows x64 · MIT licensed · requires the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11).
+Version **1.0.2** · Windows x64 · MIT licensed · requires the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11).
+
+## Finding text and editing in preview
+
+The rendered view is for reading. Use `Ctrl+Shift+M` to switch to the Markdown source for editing and again to return to the preview.
+
+Find (`Ctrl+F`), Replace (`Ctrl+H`) and Find Next/Previous (`F3` / `Shift+F3`) reveal the source so you can see the exact match, including Markdown syntax. `Ctrl+W` closes the current tab even after you click the preview. Notepad++ still asks about unsaved changes.
 
 ## The ten features
 
@@ -50,7 +56,7 @@ Dependencies are pinned and fetched at configure time: [cmark-gfm](https://githu
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for the full version history (v0.1.0 → v1.0.0).
+See [CHANGELOG.md](CHANGELOG.md) for the full version history.
 
 ## License
 

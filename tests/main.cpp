@@ -9,6 +9,7 @@
 #include "core/ScrollSync.h"
 #include "core/SettingsStore.h"
 #include "core/Strings.h"
+#include "plugin/PreviewCommands.h"
 #include "rendering/MarkdownRenderer.h"
 #include "rendering/WebViewUserDataFolder.h"
 
@@ -18,6 +19,22 @@
 #include <iostream>
 
 namespace {
+
+// Keep these checks active in Release builds, where assert is disabled.
+using nmf::preview::NeedsSource;
+using nmf::preview::Shortcut;
+static_assert(Shortcut('W', true, false, false) == 41003);
+static_assert(!NeedsSource(41003));  // Close must preserve the preview on Cancel.
+static_assert(Shortcut('W', false, false, false) == 0);
+static_assert(Shortcut('W', true, true, false) == 0);
+static_assert(Shortcut('W', true, false, true) == 0);
+static_assert(Shortcut('C', true, false, false) == 0);  // WebView text copy
+static_assert(Shortcut('F', true, false, false) == 43001 && NeedsSource(43001));
+static_assert(Shortcut('H', true, false, false) == 43003 && NeedsSource(43003));
+static_assert(Shortcut(VK_F3, false, false, false) == 43002 && NeedsSource(43002));
+static_assert(Shortcut(VK_F3, false, true, false) == 43010 && NeedsSource(43010));
+static_assert(NeedsSource(43011) && NeedsSource(43054));
+static_assert(!NeedsSource(43013));  // Find in Files does not select editor text.
 
 void TestExtensionDetection() {
     const std::vector<std::wstring> extensions{L".md", L".markdown"};

@@ -9,6 +9,7 @@
 #include "plugin/LinkController.h"
 #include "plugin/ListEditingController.h"
 #include "plugin/NppApi.h"
+#include "plugin/PreviewCommands.h"
 #include "plugin/TableEditingController.h"
 #include "rendering/WebViewHost.h"
 #include "ui/OutlinePanel.h"
@@ -298,6 +299,21 @@ void RemoveScintillaSubclass() {
     g_scintillaSubclassed = false;
 }
 
+void ToggleRenderedView();
+
+// Both menus and accelerators can start a search while the editor is covered.
+// Reveal the source before Notepad++ calculates and scrolls to the match.
+LRESULT CALLBACK SearchSubclassProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR) {
+    if (g_initialized && ((message == WM_COMMAND && lParam == 0) || message == nmf::npp::NPPM_MENUCOMMAND)) {
+        const auto command = message == WM_COMMAND ? LOWORD(wParam) : static_cast<UINT>(lParam);
+        if (nmf::preview::NeedsSource(command) && g_markdownFeature && g_markdownFeature->IsRenderedMode()
+            && g_webView.IsVisibleFor(nmf::npp::CurrentScintilla(g_nppData))) {
+            ToggleRenderedView();
+        }
+    }
+    return ::DefSubclassProc(hwnd, message, wParam, lParam);
+}
+
 void EnsureInitialized() {
     if (g_initialized || g_nppData._nppHandle == nullptr) {
         return;
@@ -360,6 +376,8 @@ void EnsureInitialized() {
     });
 
     EnsureScintillaSubclassed();
+    ::SetWindowSubclass(g_nppData._nppHandle, SearchSubclassProc, kScintillaSubclassId, 0);
+    g_webView.SetCommandTarget(g_nppData._nppHandle, g_funcItems[kToggleIndex]._cmdID);
     g_listEditing.SetSmartEnterEnabled(g_settings.listEditing.smartEnter);
     g_tableEditing.SetSmartTabEnabled(g_settings.tableEditing.smartTab);
     g_links.SetPasteUrlEnabled(g_settings.linkTools.pasteUrlAsLink);
@@ -853,6 +871,7 @@ void NotifyFileSaved() {
 void Shutdown() {
     SaveSettings();
     RemoveScintillaSubclass();
+    ::RemoveWindowSubclass(g_nppData._nppHandle, SearchSubclassProc, kScintillaSubclassId);
     if (g_outlineTimer != 0) {
         ::KillTimer(nullptr, g_outlineTimer);
         g_outlineTimer = 0;
