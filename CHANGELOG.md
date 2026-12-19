@@ -8,6 +8,15 @@ The 1.0.0 release completes the ten planned features, each shipped and verified 
 own release. Every version was unit-tested and live-verified against a real Notepad++
 instance before tagging.
 
+## [1.0.2] — 2026-12-19
+
+### Fixed
+
+- Find, Replace and search navigation now reveal the Markdown source before Notepad++ selects a match. Use `Ctrl+Shift+M` to return to the rendered view.
+- `Ctrl+W` now reaches Notepad++ when the preview has focus, including the usual prompt for unsaved changes. The configured preview toggle also works from the focused preview.
+
+Thanks to [@mshakirDr](https://github.com/0langa/npp-markdown-features/issues/3) for reporting both problems.
+
 ## [1.0.1] — 2026-09-22
 
 Packaging release for Notepad++ Plugins Admin. No feature or behaviour change.
