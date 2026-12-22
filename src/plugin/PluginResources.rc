@@ -5,6 +5,9 @@
 // highlight.js v11.9.0 (BSD-3-Clause, see third_party/highlight/LICENSE).
 IDR_NMF_HLJS RCDATA "../../third_party/highlight/highlight.min.js"
 
+// Mermaid v13.0.0 (MIT and third-party notices, see third_party/mermaid/LICENSE).
+IDR_NMF_MERMAID RCDATA "../../third_party/mermaid/mermaid.min.js"
+
 // Notepad++ Plugins Admin requires the DLL file version to match the listed version.
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION NMF_VERSION_MAJOR,NMF_VERSION_MINOR,NMF_VERSION_PATCH,0

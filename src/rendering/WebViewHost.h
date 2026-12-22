@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <cstdint>
 #include "core/ScrollSync.h"
 #include <windows.h>
 #include <unknwn.h>
@@ -38,6 +39,7 @@ private:
     void HandleAccelerator(ICoreWebView2AcceleratorKeyPressedEventArgs* args);
     void NavigatePendingHtml();
     void ApplyPendingScroll();
+    void CompletePendingRender();
     void CaptureScrollRatio();
     void SetWebViewCreationErrorShown();
 
@@ -55,6 +57,8 @@ private:
     bool webViewCreating_{false};
     bool printPending_{false};
     bool highlightPending_{false};
+    bool mermaidPending_{false};
+    std::uint64_t mermaidRenderId_{0};
     double zoomFactor_{1.0};
     Microsoft::WRL::ComPtr<ICoreWebView2Environment> environment_;
     Microsoft::WRL::ComPtr<ICoreWebView2Controller> controller_;

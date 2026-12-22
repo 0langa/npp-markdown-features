@@ -43,34 +43,40 @@ bool IsExternalUri(const std::wstring& uri) {
     return lower.rfind(L"http://", 0) == 0 || lower.rfind(L"https://", 0) == 0 || lower.rfind(L"mailto:", 0) == 0;
 }
 
-// highlight.js source embedded as an RCDATA resource. Injected via
-// ExecuteScript (host-privileged) so page scripts can stay disabled —
-// markdown content can never run its own JavaScript.
+// Embedded scripts are injected via ExecuteScript (host-privileged), so page
+// scripts stay disabled and Markdown content cannot run its own JavaScript.
+std::wstring ReadEmbeddedScript(int resourceId) {
+    HMODULE module = nullptr;
+    ::GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&ReadEmbeddedScript),
+        &module);
+    if (module == nullptr) {
+        return {};
+    }
+    HRSRC resource = ::FindResource(module, MAKEINTRESOURCE(resourceId), RT_RCDATA);
+    if (resource == nullptr) {
+        return {};
+    }
+    HGLOBAL handle = ::LoadResource(module, resource);
+    const auto size = ::SizeofResource(module, resource);
+    if (handle == nullptr || size == 0) {
+        return {};
+    }
+    const auto* data = static_cast<const char*>(::LockResource(handle));
+    if (data == nullptr) {
+        return {};
+    }
+    return Utf8ToWide(std::string(data, size));
+}
+
 const std::wstring& HighlightScript() {
-    static const std::wstring script = [] {
-        HMODULE module = nullptr;
-        ::GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            reinterpret_cast<LPCWSTR>(&HighlightScript),
-            &module);
-        if (module == nullptr) {
-            return std::wstring{};
-        }
-        HRSRC resource = ::FindResource(module, MAKEINTRESOURCE(IDR_NMF_HLJS), RT_RCDATA);
-        if (resource == nullptr) {
-            return std::wstring{};
-        }
-        HGLOBAL handle = ::LoadResource(module, resource);
-        const auto size = ::SizeofResource(module, resource);
-        if (handle == nullptr || size == 0) {
-            return std::wstring{};
-        }
-        const auto* data = static_cast<const char*>(::LockResource(handle));
-        if (data == nullptr) {
-            return std::wstring{};
-        }
-        return Utf8ToWide(std::string(data, size));
-    }();
+    static const std::wstring script = ReadEmbeddedScript(IDR_NMF_HLJS);
+    return script;
+}
+
+const std::wstring& MermaidScript() {
+    static const std::wstring script = ReadEmbeddedScript(IDR_NMF_MERMAID);
     return script;
 }
 
@@ -139,6 +145,8 @@ bool WebViewHost::ShowHtml(HWND scintillaParent, const std::string& html, const 
     previewBuffer_ = ::SendMessage(commandTarget_, npp::NPPM_GETCURRENTBUFFERID, 0, 0);
     sourcePath_ = sourcePath;
     highlightPending_ = html.find("<pre") != std::string::npos;
+    mermaidPending_ = html.find("language-mermaid") != std::string::npos;
+    ++mermaidRenderId_;
     pendingHtml_ = Utf8HtmlToWide(html);
     pendingScrollTarget_ = scrollTarget;
     pendingScrollTarget_.ratio = std::clamp(pendingScrollTarget_.ratio, 0.0, 1.0);
@@ -343,7 +351,7 @@ bool WebViewHost::EnsureWebView() {
                                 webView_->add_NavigationCompleted(
                                     Callback<ICoreWebView2NavigationCompletedEventHandler>(
                                         [this](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
-                                            // Highlight first (it changes layout), then position.
+                                            // Highlight first, then render diagrams before positioning.
                                             if (highlightPending_) {
                                                 highlightPending_ = false;
                                                 const auto& hljs = HighlightScript();
@@ -352,15 +360,77 @@ bool WebViewHost::EnsureWebView() {
                                                     webView_->ExecuteScript(L"if (window.hljs) { hljs.highlightAll(); }", nullptr);
                                                 }
                                             }
-                                            ApplyPendingScroll();
-                                            if (printPending_) {
-                                                printPending_ = false;
-                                                PrintRendered();
+                                            if (mermaidPending_) {
+                                                mermaidPending_ = false;
+                                                const auto& mermaid = MermaidScript();
+                                                if (!mermaid.empty()) {
+                                                    std::wstring script = mermaid;
+                                                    script += LR"JS(
+(async () => {
+  try {
+    const rgb = getComputedStyle(document.body).backgroundColor.match(/\d+/g);
+    const luminance = rgb && rgb.length >= 3
+      ? (0.2126 * Number(rgb[0]) + 0.7152 * Number(rgb[1]) + 0.0722 * Number(rgb[2]))
+      : 255;
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'strict',
+      theme: luminance < 128 ? 'dark' : 'default'
+    });
+    const blocks = Array.from(document.querySelectorAll('pre code.language-mermaid'));
+    await Promise.all(blocks.map(async (code, index) => {
+      const pre = code.closest('pre');
+      if (!pre) return;
+      try {
+        const { svg, bindFunctions } = await mermaid.render(
+          'nmf-mermaid-' + index,
+          code.textContent || ''
+        );
+        const diagram = document.createElement('div');
+        diagram.className = 'nmf-mermaid';
+        const sourcepos = pre.getAttribute('data-sourcepos');
+        if (sourcepos) diagram.setAttribute('data-sourcepos', sourcepos);
+        diagram.innerHTML = svg;
+        pre.replaceWith(diagram);
+        if (bindFunctions) bindFunctions(diagram);
+      } catch (error) {
+        console.error('Unable to render Mermaid diagram', error);
+      }
+    }));
+  } catch (error) {
+    console.error('Mermaid rendering failed', error);
+  } finally {
+    window.chrome.webview.postMessage('nmf-mermaid-rendered-)JS";
+                                                    script += std::to_wstring(mermaidRenderId_);
+                                                    script += LR"JS(');
+  }
+})();
+)JS";
+                                                    webView_->ExecuteScript(script.c_str(), nullptr);
+                                                    return S_OK;
+                                                }
                                             }
+                                            CompletePendingRender();
                                             return S_OK;
                                         })
                                         .Get(),
                                     &navigationCompletedToken);
+                                EventRegistrationToken messageToken{};
+                                webView_->add_WebMessageReceived(
+                                    Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                                        [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                                            LPWSTR messageRaw = nullptr;
+                                            if (SUCCEEDED(args->TryGetWebMessageAsString(&messageRaw)) && messageRaw != nullptr) {
+                                                const std::wstring message(messageRaw);
+                                                ::CoTaskMemFree(messageRaw);
+                                                if (message == L"nmf-mermaid-rendered-" + std::to_wstring(mermaidRenderId_)) {
+                                                    CompletePendingRender();
+                                                }
+                                            }
+                                            return S_OK;
+                                        })
+                                        .Get(),
+                                    &messageToken);
                             }
                             Resize();
                             NavigatePendingHtml();
@@ -423,6 +493,14 @@ return true;
 })();)JS";
     webView_->ExecuteScript(script.c_str(), nullptr);
     lastScrollTarget_ = pendingScrollTarget_;
+}
+
+void WebViewHost::CompletePendingRender() {
+    ApplyPendingScroll();
+    if (printPending_) {
+        printPending_ = false;
+        PrintRendered();
+    }
 }
 
 void WebViewHost::CaptureScrollRatio() {
