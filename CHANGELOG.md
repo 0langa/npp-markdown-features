@@ -10,6 +10,12 @@ instance before tagging.
 
 ## [1.1.0] — unreleased
 
+### Added
+
+- **Mermaid diagrams** in the preview and in printouts, drawn without a network connection.
+  Exported HTML shows a diagram's source text. Thanks to
+  [@soft4rum](https://github.com/0langa/npp-markdown-features/pull/7).
+
 ### Security
 
 - Follow Link no longer runs anything. Links to programs and scripts, `file:///` links

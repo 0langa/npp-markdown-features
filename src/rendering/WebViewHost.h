@@ -39,8 +39,8 @@ public:
     // Moves the keyboard focus from the covered editor to the page, once the
     // message being handled is done.
     void TakeFocus();
-    void PrintRendered();     // opens the WebView2 print UI (browser dialog)
-    void SetPrintPending();   // print once the next page has loaded
+    // Opens the browser's print dialog as soon as the page is complete.
+    void Print();
     double ZoomFactor() const;
     void SetZoomFactor(double zoom);  // applied now and on controller creation
     void Resize();
@@ -62,6 +62,7 @@ private:
     bool IsCurrentPage(const std::wstring& url) const;
     void FollowLink(const std::wstring& url, bool userInitiated);
     void HandleAccelerator(ICoreWebView2AcceleratorKeyPressedEventArgs* args);
+    void PrintIfComplete();
     void PlacePage(const ScrollTarget& target);
     void CaptureScrollPosition();
     // The host is a child of Scintilla and only covers its client area, so the
@@ -82,6 +83,8 @@ private:
     unsigned recoveredGeneration_{0};  // reloaded after a crash
     UINT64 navigationId_{0};
     bool pageReady_{false};
+    bool pageLoaded_{false};
+    bool diagramsDrawn_{true};
     ScrollTarget scrollTarget_{};
 
     bool altAlone_{false};  // Alt went down and no other key since

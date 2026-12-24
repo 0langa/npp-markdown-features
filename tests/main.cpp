@@ -138,6 +138,14 @@ void TestMarkdownRenderTaskListAndFootnotes() {
     CHECK(notes.bodyHtml.find("footnote") != std::string::npos);
 }
 
+void TestMarkdownRenderMermaid() {
+    nmf::MarkdownRenderer renderer;
+    const auto rendered = renderer.Render("```mermaid\nflowchart TD\n  A --> B\n```\n");
+    CHECK(rendered.bodyHtml.find("class=\"language-mermaid\"") != std::string::npos);
+    CHECK(rendered.bodyHtml.find("flowchart TD") != std::string::npos);
+    CHECK(rendered.bodyHtml.find("A --&gt; B") != std::string::npos);
+}
+
 void TestMarkdownOutline() {
     const auto outline = nmf::MarkdownOutline::Parse("# One\n\nText\n\n## Two\n\n```md\n# Ignored\n```\n\n# One\n");
     CHECK(outline.Headings().size() == 3);
@@ -971,6 +979,7 @@ int main() {
     TestMarkdownRender();
     TestMarkdownRenderSourcepos();
     TestMarkdownRenderTaskListAndFootnotes();
+    TestMarkdownRenderMermaid();
     TestMarkdownOutline();
     TestMarkdownOutlineSetextAndInline();
     TestSlugs();

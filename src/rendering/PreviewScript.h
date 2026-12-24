@@ -88,6 +88,7 @@ window.nmfPreview = (() => {
     // Images and diagrams move content when they arrive; stay on the same
     // line unless the reader has scrolled.
     settle() {
+      points = null;
       if (untouched()) place(placed.line, placed.ratio);
     },
     capture() {
@@ -95,6 +96,50 @@ window.nmfPreview = (() => {
       return { line: lineAt(scrollY + PAD + 1), ratio: Math.min(1, scrollY / room()) };
     },
   };
+})();
+)JS";
+
+// Replaces Mermaid code blocks with their diagrams, once the library itself has
+// been injected. A diagram with a mistake in it stays visible as code.
+inline constexpr wchar_t kDiagramScript[] = LR"JS(
+(async () => {
+  try {
+    const rgb = getComputedStyle(document.body).backgroundColor.match(/\d+/g);
+    const luminance = rgb && rgb.length >= 3
+      ? (0.2126 * Number(rgb[0]) + 0.7152 * Number(rgb[1]) + 0.0722 * Number(rgb[2]))
+      : 255;
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'strict',
+      suppressErrorRendering: true,
+      theme: luminance < 128 ? 'dark' : 'default'
+    });
+    const blocks = Array.from(document.querySelectorAll('pre code.language-mermaid'));
+    await Promise.all(blocks.map(async (code, index) => {
+      const pre = code.closest('pre');
+      if (!pre) return;
+      try {
+        const { svg, bindFunctions } = await mermaid.render(
+          'nmf-mermaid-' + index,
+          code.textContent || ''
+        );
+        const diagram = document.createElement('div');
+        diagram.className = 'nmf-mermaid';
+        const sourcepos = pre.getAttribute('data-sourcepos');
+        if (sourcepos) diagram.setAttribute('data-sourcepos', sourcepos);
+        diagram.innerHTML = svg;
+        pre.replaceWith(diagram);
+        if (bindFunctions) bindFunctions(diagram);
+      } catch (error) {
+        console.error('Unable to render Mermaid diagram', error);
+      }
+    }));
+  } catch (error) {
+    console.error('Mermaid rendering failed', error);
+  } finally {
+    nmfPreview.settle();
+    window.chrome.webview.postMessage('diagrams drawn');
+  }
 })();
 )JS";
 

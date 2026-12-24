@@ -28,7 +28,7 @@ Typing or an editing shortcut never changes the hidden source. An editing comman
 7. **Export & copy** — Export HTML writes a standalone styled document; Copy as HTML puts real `HTML Format` data on the clipboard for rich pasting into Word/Outlook/mail; Print Rendered View opens the WebView2 print dialog (print or save as PDF).
 8. **TOC & document cleanup** — Insert/Update TOC maintains a marker-delimited table of contents with GitHub's anchors in any language; Format Document normalizes trailing whitespace (hard breaks preserved), blank lines, bullet markers, spacing around headings/fences, and reformats every table — without changing how the document renders, and never touching code, raw HTML or front matter. Both are idempotent, undo in one step, and keep the caret and bookmarks in place.
 9. **Live stats & breadcrumb** — word count, characters, reading time, and the current heading path in the left part of the status bar as you type and move; selection-aware; YAML frontmatter and code excluded from counts; can be switched off. Frontmatter renders as a tidy collapsible block instead of broken markup.
-10. **Rendered-view polish** — syntax highlighting in code blocks via an embedded highlight.js (injected host-side; page scripts stay disabled), light/dark/auto themes, an optional custom CSS file, and Ctrl+wheel zoom that persists across sessions.
+10. **Rendered-view polish** — syntax highlighting via embedded highlight.js, Mermaid flowcharts and diagrams rendered offline with page scripts disabled, light/dark/auto themes, an optional custom CSS file, and Ctrl+wheel zoom that persists across sessions.
 
 All editing assists apply only to Markdown files (configurable extensions), group as single undo actions, and can be switched off via the `Smart Typing` menu toggle.
 
@@ -56,7 +56,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\package.ps1 -Configuration Re
 powershell -ExecutionPolicy Bypass -File .\scripts\install-local.ps1 -Configuration Release
 ```
 
-Dependencies are pinned and fetched at configure time: [cmark-gfm](https://github.com/github/cmark-gfm) (parsing/rendering), [nlohmann/json](https://github.com/nlohmann/json) (settings), the WebView2 SDK (NuGet), and a vendored [highlight.js](https://github.com/highlightjs/highlight.js) 11.9.0 (`third_party/highlight`, BSD-3-Clause).
+Dependencies are pinned and fetched at configure time: [cmark-gfm](https://github.com/github/cmark-gfm) (parsing/rendering), [nlohmann/json](https://github.com/nlohmann/json) (settings), and the WebView2 SDK (NuGet). [highlight.js](https://github.com/highlightjs/highlight.js) 11.9.0 and [Mermaid](https://github.com/mermaid-js/mermaid) 13.0.0 are vendored under `third_party/` and embedded in the plugin; Mermaid diagrams render without a network connection.
 
 ## Changelog
 
@@ -64,4 +64,4 @@ See [CHANGELOG.md](CHANGELOG.md) for the full version history.
 
 ## License
 
-MIT (plugin). Bundled highlight.js is BSD-3-Clause; cmark-gfm is MIT/BSD-style. The release zip contains the license texts of all bundled libraries in `THIRD-PARTY-LICENSES.txt`.
+MIT (plugin). Bundled highlight.js is BSD-3-Clause and Mermaid is MIT; cmark-gfm is MIT/BSD-style. The release zip contains the license texts of all bundled libraries in `THIRD-PARTY-LICENSES.txt`.

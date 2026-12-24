@@ -48,6 +48,7 @@ $licenses = [ordered]@{
     'cmark-gfm'            = 'build\_deps\cmark-gfm-src\COPYING'
     'JSON for Modern C++'  = 'build\_deps\nlohmann_json-src\LICENSE.MIT'
     'highlight.js'         = 'third_party\highlight\LICENSE'
+    'Mermaid'              = 'third_party\mermaid\LICENSE'
     'Microsoft WebView2 SDK' = 'build\_deps\nuget\Microsoft.Web.WebView2\LICENSE.txt'
 }
 $notices = foreach ($library in $licenses.Keys) {

@@ -8,6 +8,9 @@
 // highlight.js v11.9.0 (BSD-3-Clause, see third_party/highlight/LICENSE).
 IDR_NMF_HLJS RCDATA "../../third_party/highlight/highlight.min.js"
 
+// Mermaid v13.0.0 (MIT, see third_party/mermaid/LICENSE).
+IDR_NMF_MERMAID RCDATA "../../third_party/mermaid/mermaid.min.js"
+
 // A dialog template scales with the display and brings Tab, Enter and Esc
 // handling along. The controls are listed in Tab order.
 IDD_NMF_SETTINGS DIALOGEX 0, 0, 310, 158

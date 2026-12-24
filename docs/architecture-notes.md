@@ -29,8 +29,8 @@ a WebView2 child window laid over its client area.
 - The number in the address counts renderings. Requests and clicks from an outdated page
   are ignored, which also covers the browser's Back command.
 - Nothing on the page runs: scripts are disabled in WebView2, and a `sandbox` policy blocks
-  forms and automatic redirects. Our own scripts (highlight.js, scroll sync) are injected
-  with `ExecuteScript`, which is not affected.
+  forms and automatic redirects. Our own scripts (highlight.js, Mermaid, scroll sync) are
+  injected with `ExecuteScript`, which is not affected.
 - Links leave the page through `LinkController::OpenTarget`, the same code Follow Link uses.
 
 Input while the preview is open:

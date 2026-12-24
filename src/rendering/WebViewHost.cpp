@@ -38,21 +38,27 @@ constexpr UINT kSciGetHScrollBar = 2131;
 constexpr UINT kSciSetVScrollBar = 2280;
 constexpr UINT kSciGetVScrollBar = 2281;
 
-// highlight.js source embedded as an RCDATA resource. Injected via
-// ExecuteScript (host-privileged) so page scripts can stay disabled —
-// markdown content can never run its own JavaScript.
+// Embedded scripts are injected via ExecuteScript (host-privileged), so page
+// scripts stay disabled and Markdown content cannot run its own JavaScript.
+std::wstring ReadEmbeddedScript(int resourceId) {
+    HMODULE module = npp::PluginInstance();
+    HRSRC resource = ::FindResource(module, MAKEINTRESOURCE(resourceId), RT_RCDATA);
+    if (resource == nullptr) {
+        return {};
+    }
+    HGLOBAL handle = ::LoadResource(module, resource);
+    const auto size = ::SizeofResource(module, resource);
+    const auto* data = handle != nullptr ? static_cast<const char*>(::LockResource(handle)) : nullptr;
+    return data != nullptr ? Utf8ToWide(std::string(data, size)) : std::wstring{};
+}
+
 const std::wstring& HighlightScript() {
-    static const std::wstring script = [] {
-        HMODULE module = npp::PluginInstance();
-        HRSRC resource = ::FindResource(module, MAKEINTRESOURCE(IDR_NMF_HLJS), RT_RCDATA);
-        if (resource == nullptr) {
-            return std::wstring{};
-        }
-        HGLOBAL handle = ::LoadResource(module, resource);
-        const auto size = ::SizeofResource(module, resource);
-        const auto* data = handle != nullptr ? static_cast<const char*>(::LockResource(handle)) : nullptr;
-        return data != nullptr ? Utf8ToWide(std::string(data, size)) : std::wstring{};
-    }();
+    static const std::wstring script = ReadEmbeddedScript(IDR_NMF_HLJS);
+    return script;
+}
+
+const std::wstring& MermaidScript() {
+    static const std::wstring script = ReadEmbeddedScript(IDR_NMF_MERMAID);
     return script;
 }
 
@@ -125,6 +131,7 @@ void WebViewHost::ShowHtml(HWND scintillaParent, const std::string& html, const 
     ++generation_;
     html_ = ServeAbsolutePaths(html, generation_, sourcePath_);
     pageReady_ = false;
+    pageLoaded_ = false;
     scrollTarget_ = scrollTarget;
     scrollTarget_.ratio = std::clamp(scrollTarget_.ratio, 0.0, 1.0);
     if (!EnsureHostWindow(scintillaParent)) {
@@ -169,20 +176,22 @@ void WebViewHost::TakeFocus() {
     }
 }
 
-void WebViewHost::PrintRendered() {
-    if (!webView_) {
+void WebViewHost::Print() {
+    printPending_ = true;
+    PrintIfComplete();
+}
+
+void WebViewHost::PrintIfComplete() {
+    if (!printPending_ || !webView_ || !pageLoaded_ || !diagramsDrawn_) {
         return;
     }
+    printPending_ = false;
     ComPtr<ICoreWebView2_16> webView16;
     if (SUCCEEDED(webView_.As(&webView16)) && webView16) {
         webView16->ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER);
         return;
     }
     webView_->ExecuteScript(L"window.print();", nullptr);
-}
-
-void WebViewHost::SetPrintPending() {
-    printPending_ = true;
 }
 
 double WebViewHost::ZoomFactor() const {
@@ -414,6 +423,22 @@ void WebViewHost::OnControllerCreated(ICoreWebView2Controller* controller) {
             .Get(),
         &token);
 
+    webView_->add_WebMessageReceived(
+        Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+            [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                // Only kDiagramScript sends one, when it is done.
+                LPWSTR page = nullptr;
+                if (SUCCEEDED(args->get_Source(&page)) && page != nullptr) {
+                    if (IsCurrentPage(page)) {
+                        diagramsDrawn_ = true;
+                        PrintIfComplete();
+                    }
+                    ::CoTaskMemFree(page);
+                }
+                return S_OK;
+            })
+            .Get(),
+        &token);
     webView_->add_ProcessFailed(
         Callback<ICoreWebView2ProcessFailedEventHandler>(
             [this](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
@@ -454,6 +479,7 @@ void WebViewHost::ReleaseWebView() {
 
 void WebViewHost::ReportUnavailable(HRESULT reason) {
     webViewCreating_ = false;
+    printPending_ = false;
     ReleaseWebView();
     ::PostMessage(hostWindow_, kUnavailable, static_cast<WPARAM>(reason), 0);
 }
@@ -497,6 +523,7 @@ void WebViewHost::OnNavigationStarting(ICoreWebView2NavigationStartingEventArgs*
     if (IsCurrentPage(url)) {
         args->get_NavigationId(&navigationId_);
         pageReady_ = false;
+        pageLoaded_ = false;
         return;
     }
     // Links leave the preview, and going back would show a page that no longer
@@ -531,16 +558,19 @@ void WebViewHost::OnPageReady() {
         webView_->ExecuteScript(HighlightScript().c_str(), nullptr);
         webView_->ExecuteScript(L"if (window.hljs) { hljs.highlightAll(); }", nullptr);
     }
+    diagramsDrawn_ = html_.find("language-mermaid") == std::string::npos || MermaidScript().empty();
+    if (!diagramsDrawn_) {
+        webView_->ExecuteScript(MermaidScript().c_str(), nullptr);
+        webView_->ExecuteScript(kDiagramScript, nullptr);
+    }
     PlacePage(scrollTarget_);
     pageReady_ = true;
 }
 
 void WebViewHost::OnPageLoaded() {
     webView_->ExecuteScript(L"nmfPreview.settle();", nullptr);
-    if (printPending_) {
-        printPending_ = false;
-        PrintRendered();
-    }
+    pageLoaded_ = true;
+    PrintIfComplete();
 }
 
 void WebViewHost::PlacePage(const ScrollTarget& target) {

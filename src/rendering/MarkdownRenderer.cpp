@@ -110,6 +110,8 @@ a { color: #0b57d0; }
 li.task-list-item { list-style-type: none; }
 li.task-list-item input[type="checkbox"] { margin: 0 .45em .1em -1.35em; vertical-align: middle; }
 section.footnotes { margin-top: 2em; padding-top: .75em; border-top: 1px solid #d7dce2; font-size: .92em; }
+.nmf-mermaid { overflow-x: auto; text-align: center; margin: 1em 0; }
+.nmf-mermaid svg { max-width: 100%; height: auto; }
 details.nmf-frontmatter { margin: 0 0 1.25em; padding: .4em .8em; background: #f5f7f9; border: 1px solid #d7dce2; border-radius: 6px; font-size: .9em; }
 details.nmf-frontmatter summary { cursor: pointer; color: #555; }
 details.nmf-frontmatter pre { margin: .5em 0 .25em; border: none; background: transparent; padding: 0; }

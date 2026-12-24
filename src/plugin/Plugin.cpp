@@ -613,13 +613,10 @@ void PrintRenderedCommand() {
     if (!ActiveDocumentIsMarkdown(document) || g_markdownFeature == nullptr) {
         return;
     }
-    if (g_markdownFeature->IsRenderedMode()) {
-        g_webView.PrintRendered();
-    } else {
-        // Render first; the WebView prints once navigation completes.
-        g_webView.SetPrintPending();
+    if (!g_markdownFeature->IsRenderedMode()) {
         ToggleRenderedView();
     }
+    g_webView.Print();
 }
 
 void CheckLinksCommand() {
