@@ -18,38 +18,57 @@ Expected integration points:
 
 ## Rendering Model
 
-Rendered mode should not mutate the active document buffer. The plugin should render the current Markdown source into a separate view layered into the editor area.
+The preview never changes the document. Scintilla stays the source editor; the preview is
+a WebView2 child window laid over its client area.
 
-The likely first implementation is:
+- `MarkdownRenderer` turns the buffer into one HTML document, on toggle, tab switch and save.
+- `WebViewHost` serves it from memory at `http://0.0.0.1/<rendering>/<path of the file>`, an
+  address that reaches no server. The page therefore has a normal URL: `#anchors` work, and
+  relative images resolve to files next to the document. Only images, media, fonts and
+  stylesheets are served, and nothing from foreign network shares.
+- The number in the address counts renderings. Requests and clicks from an outdated page
+  are ignored, which also covers the browser's Back command.
+- Nothing on the page runs: scripts are disabled in WebView2, and a `sandbox` policy blocks
+  forms and automatic redirects. Our own scripts (highlight.js, scroll sync) are injected
+  with `ExecuteScript`, which is not affected.
+- Links leave the page through `LinkController::OpenTarget`, the same code Follow Link uses.
 
-- Keep Scintilla as the raw source editor.
-- Create a WebView2 child window for rendered HTML.
-- Show/hide the WebView2 view when toggling modes.
-- Re-render from the Scintilla buffer on save or live text changes, depending on settings.
+Input while the preview is open:
 
-## Parser and Scroll Sync
+- The page has the keyboard focus. Keys that are not for scrolling, copying, zoom or
+  printing are posted to the host window, where Notepad++'s message loop matches them against
+  its own shortcuts (`preview::BelongsToPage`).
+- The Scintilla subclass drops keyboard input that still reaches the covered editor.
+- The Notepad++ subclass sees menu, toolbar and shortcut commands first. Searching and
+  jumping reveals the source; editing does so from the menu and is refused from the keyboard
+  (`preview::NeedsSource`, `preview::EditsSource`).
 
-The renderer uses `cmark-gfm` (GitHub's CommonMark fork) with the `table`,
-`strikethrough`, `tasklist`, and `autolink` extensions plus footnotes.
+## One Syntax Tree
+
+`MarkdownDocument` parses with `cmark-gfm` (GitHub's CommonMark fork): `table`,
+`strikethrough`, `tasklist` and `autolink` extensions plus footnotes. Preview, outline, TOC,
+statistics, link check and the editing commands all read this tree, so they agree on what is
+a heading, a table or code. `BlockMap` answers that per line.
+
+- YAML front matter is fed to the parser as blank lines, which keeps all line numbers.
+- Editing commands compute the new lines and hand them to `ScintillaApplyLines`, which
+  changes only the lines that differ. Text is UTF-8 everywhere; `NppApi` converts for ANSI
+  documents.
+- Heading anchors follow GitHub's rules (`GithubSlug`). `src/core/WordCharacters.h` is
+  generated from the Unicode data by `scripts/generate-word-characters.mjs`.
+
+## Scroll Sync
+
 `CMARK_OPT_SOURCEPOS` stamps every block element with
-`data-sourcepos="startline:startcol-endline:endcol"` (1-based lines), which is
-the backbone of raw/rendered scroll preservation:
+`data-sourcepos="startline:startcol-endline:endcol"`. The script in
+`src/rendering/PreviewScript.h` collects the lines and heights where blocks start and end
+and interpolates between them, so every scroll position has a source line and back.
 
-- Raw -> rendered: the first visible document line (word-wrap aware via
-  `SCI_DOCLINEFROMVISIBLE`) becomes a fractional 1-based source line. Script in
-  the WebView finds the innermost block whose range starts at or before that
-  line and scrolls to an interpolated offset inside it.
-- Rendered -> raw: a 250 ms capture timer records the innermost block crossing
-  the viewport top and interpolates a fractional source line from its range.
-  Toggling back positions the raw editor at that document line via
-  `SCI_VISIBLEFROMDOCLINE`.
-- Fallback order when sourcepos data is unavailable: nearest heading anchor id,
-  then plain viewport ratio.
-
-`MarkdownOutline` extracts headings (ATX and setext) from the cmark-gfm AST —
-the same parser configuration as the renderer, so heading lines always agree
-with `data-sourcepos`. Stable heading ids (`nmf-heading-*`) are injected into
-the rendered HTML and serve as the anchor fallback channel.
+- Source to preview: the first visible line (`SCI_DOCLINEFROMVISIBLE`) is scrolled to the top.
+- Preview to source: a 250 ms timer records the line at the top of the page.
+- A side that has not been scrolled since the switch returns to its exact position, and
+  images or diagrams that load late do not move the text.
+- Documents without any block fall back to the viewport ratio.
 
 ## Document Outline Panel
 
@@ -59,7 +78,8 @@ holding a filter edit box and a heading tree:
 - Registered lazily on first show via `NPPM_DMMREGASDCKDLG`; visibility is
   persisted in settings and restored on startup.
 - Live updates: `SCN_MODIFIED` (insert/delete) debounces a 350 ms timer that
-  re-parses the outline; unchanged outlines skip the tree rebuild.
+  re-parses the document once for outline and statistics; the tree is only rebuilt when a
+  heading changed.
 - Click or Enter jumps to the heading's document line; in rendered mode the
   WebView overlay is scrolled to the same source line instead of focusing the
   editor.

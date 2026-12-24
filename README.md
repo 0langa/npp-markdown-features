@@ -7,25 +7,27 @@
 
 An all-in-one Markdown plugin for Notepad++ — rendering, navigation, editing assistance, tables, links, export, and cleanup in a single native plugin with one menu and one settings file.
 
-Version **1.0.2** · Windows x64 · MIT licensed · requires the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11).
+Version **1.1.0** · Windows x64 · MIT licensed · requires the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11).
 
 ## Finding text and editing in preview
 
 The rendered view is for reading. Use `Ctrl+Shift+M` to switch to the Markdown source for editing and again to return to the preview.
 
-Find (`Ctrl+F`), Replace (`Ctrl+H`) and Find Next/Previous (`F3` / `Shift+F3`) reveal the source so you can see the exact match, including Markdown syntax. `Ctrl+W` closes the current tab even after you click the preview. Notepad++ still asks about unsaved changes.
+Find (`Ctrl+F`), Replace (`Ctrl+H`), Find Next/Previous (`F3` / `Shift+F3`) and Go to... (`Ctrl+G`) reveal the source so you can see the exact place, including Markdown syntax. Other Notepad++ shortcuts, such as `Ctrl+S`, `Ctrl+Tab` or `Ctrl+W`, work in the preview as usual.
+
+Typing or an editing shortcut never changes the hidden source. An editing command from the menu or toolbar switches to the source first, so you see what it does.
 
 ## The ten features
 
-1. **Rendered Markdown view** — toggle between raw editing and a rendered GitHub-flavored view right in the editor area (toolbar button, menu, `Ctrl+Shift+M`). Tables, task lists, strikethrough, autolinks, footnotes. Block-level scroll sync keeps your reading position exact in both directions (word-wrap aware, `data-sourcepos` mapping with heading/ratio fallbacks). External links open in your browser; page scripts are always disabled, so a Markdown file can never run JavaScript.
+1. **Rendered Markdown view** — toggle between raw editing and a rendered GitHub-flavored view right in the editor area (toolbar button, menu, `Ctrl+Shift+M`). Tables, task lists, strikethrough, autolinks, footnotes, local images. Scroll sync keeps your reading position in both directions. Web links open in your browser, links to files open in Notepad++ (pictures, PDFs and office documents in their own app), and links to headings scroll there. Page scripts are always disabled and links never run a program, so a Markdown file cannot do anything by itself.
 2. **Document Outline panel** (`Ctrl+Shift+O`) — docked heading tree with live updates while you type, a filter box, and click-to-jump that also scrolls the rendered view. ATX and setext headings; visibility persists across restarts; follows the Notepad++ dark mode.
-3. **Smart list editing** — Enter continues bullets, numbered lists (incl. zero-padded and `1)` styles), task items, and blockquotes; Enter on an empty item ends the list; ordered lists renumber automatically on insertion; `Renumber List` fixes any block on demand; `Toggle Task Checkbox` (`Ctrl+Shift+X`) checks/unchecks/converts, selections included.
-4. **Table tools** — `Format Table` (`Ctrl+Shift+T`) pretty-prints with alignment-aware padding (escaped pipes and UTF-8 widths handled) and scaffolds new tables from a lone header line; Tab/Shift+Tab hop between cells with reformatting on the way; Tab in the last cell appends a row; insert/delete columns; cycle column alignment.
-5. **Formatting commands** — Bold/Italic/Strikethrough/Inline Code toggles (`Ctrl+Alt+B/I/U/C`) that operate on the selection or word at the caret and unwrap when already applied; heading level up/down; blockquote toggle (`Ctrl+Alt+Q`); code fence insertion (`Ctrl+Alt+F`). The plugin menu is grouped into Format / Lists / Table / Links / Export submenus.
-6. **Link & image tooling** — paste a URL over selected text to create `[text](url)`; Insert Link (`Ctrl+Alt+L`) / Insert Image scaffolds; Follow Link (`Ctrl+Alt+G`) opens URLs in the browser, jumps to `#anchors`, and opens relative file links in Notepad++ (reference links and `%20` decoding included); Check Links reports every broken local file link or anchor with line numbers.
+3. **Smart list editing** — Enter continues bullets, numbered lists (incl. zero-padded and `1)` styles), task items, and blockquotes; Enter on an empty item ends the list; ordered lists renumber automatically on insertion, and lists written as `1. 1. 1.` stay that way; `Renumber List` fixes any list on demand, nested content included; `Toggle Task Checkbox` (`Ctrl+Shift+X`) checks/unchecks/converts, selections included.
+4. **Table tools** — `Format Table` (`Ctrl+Alt+Shift+T`) pretty-prints with alignment-aware padding (escaped pipes and UTF-8 widths handled) and scaffolds new tables from a lone header line; Tab/Shift+Tab hop between cells with reformatting on the way; Tab in the last cell appends a row; insert/delete columns; cycle column alignment.
+5. **Formatting commands** — Bold, Italic and Strikethrough (`Ctrl+Alt+Shift+B/I/S`) and Inline Code (`Ctrl+Alt+C`) toggles that operate on the selection or word at the caret and unwrap when already applied; heading level up/down; blockquote toggle (`Ctrl+Alt+Q`); code fence insertion (`Ctrl+Alt+Shift+C`). The plugin menu is grouped into Format / Lists / Table / Links / Export submenus.
+6. **Link & image tooling** — paste a URL over selected text to create `[text](url)`; Insert Link (`Ctrl+Alt+Shift+L`) / Insert Image scaffolds; Follow Link (`Ctrl+Alt+G`) opens URLs in the browser, jumps to `#anchors`, and opens relative file links in Notepad++ (reference links, `file.md#heading` and `%20` decoding included); Check Links reports every broken local file link or anchor with line numbers.
 7. **Export & copy** — Export HTML writes a standalone styled document; Copy as HTML puts real `HTML Format` data on the clipboard for rich pasting into Word/Outlook/mail; Print Rendered View opens the WebView2 print dialog (print or save as PDF).
-8. **TOC & document cleanup** — Insert/Update TOC maintains a marker-delimited table of contents with GitHub-style slugs; Format Document normalizes trailing whitespace (hard breaks preserved), blank lines, bullet markers, spacing around headings/fences, and reformats every table — never touching fenced code. Both idempotent, single-undo.
-9. **Live stats & breadcrumb** — word count, characters, reading time, and the current heading path in the status bar as you type and move; selection-aware; YAML frontmatter and code excluded from counts. Frontmatter renders as a tidy collapsible block instead of broken markup.
+8. **TOC & document cleanup** — Insert/Update TOC maintains a marker-delimited table of contents with GitHub's anchors in any language; Format Document normalizes trailing whitespace (hard breaks preserved), blank lines, bullet markers, spacing around headings/fences, and reformats every table — without changing how the document renders, and never touching code, raw HTML or front matter. Both are idempotent, undo in one step, and keep the caret and bookmarks in place.
+9. **Live stats & breadcrumb** — word count, characters, reading time, and the current heading path in the left part of the status bar as you type and move; selection-aware; YAML frontmatter and code excluded from counts; can be switched off. Frontmatter renders as a tidy collapsible block instead of broken markup.
 10. **Rendered-view polish** — syntax highlighting in code blocks via an embedded highlight.js (injected host-side; page scripts stay disabled), light/dark/auto themes, an optional custom CSS file, and Ctrl+wheel zoom that persists across sessions.
 
 All editing assists apply only to Markdown files (configurable extensions), group as single undo actions, and can be switched off via the `Smart Typing` menu toggle.
@@ -40,7 +42,9 @@ WebView2 profile data is stored under `%LOCALAPPDATA%\NppMarkdownFeatures\WebVie
 
 ## Settings
 
-`Plugins > Markdown Features > Settings...` covers default display mode, Markdown extensions, preview theme (auto/light/dark), and a custom CSS file. The JSON settings file additionally holds fine-grained switches (`listEditing.smartEnter`, `tableEditing.smartTab`, `linkTools.pasteUrlAsLink`, `markdownView.zoom`).
+`Plugins > Markdown Features > Settings...` covers how Markdown files open (last used view, source or preview), Markdown extensions, preview theme (follow Windows, light, dark), a custom CSS file, and the status bar text. The JSON settings file additionally holds fine-grained switches (`listEditing.smartEnter`, `tableEditing.smartTab`, `linkTools.pasteUrlAsLink`, `markdownView.zoom`).
+
+All shortcuts can be changed under `Settings > Shortcut Mapper... > Plugin commands`.
 
 ## Build
 
@@ -60,4 +64,4 @@ See [CHANGELOG.md](CHANGELOG.md) for the full version history.
 
 ## License
 
-MIT (plugin). Bundled highlight.js is BSD-3-Clause; cmark-gfm is MIT/BSD-style — see their license files.
+MIT (plugin). Bundled highlight.js is BSD-3-Clause; cmark-gfm is MIT/BSD-style. The release zip contains the license texts of all bundled libraries in `THIRD-PARTY-LICENSES.txt`.
