@@ -207,6 +207,9 @@ Rendered Markdown view with block-level scroll sync (`Ctrl+Shift+M`).
 - External links open in the browser; page scripts are always disabled, so a Markdown file
   can never run JavaScript.
 
+[1.1.0]: https://github.com/0langa/npp-markdown-features/releases/tag/v1.1.0
+[1.0.2]: https://github.com/0langa/npp-markdown-features/releases/tag/v1.0.2
+[1.0.1]: https://github.com/0langa/npp-markdown-features/releases/tag/v1.0.1
 [1.0.0]: https://github.com/0langa/npp-markdown-features/releases/tag/v1.0.0
 [0.9.0]: https://github.com/0langa/npp-markdown-features/releases/tag/v0.9.0
 [0.8.0]: https://github.com/0langa/npp-markdown-features/releases/tag/v0.8.0
