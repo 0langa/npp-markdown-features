@@ -8,7 +8,7 @@ The 1.0.0 release completes the ten planned features, each shipped and verified 
 own release. Every version was unit-tested and live-verified against a real Notepad++
 instance before tagging.
 
-## [1.1.0] — unreleased
+## [1.1.0] — 2026-12-24
 
 ### Added
 
