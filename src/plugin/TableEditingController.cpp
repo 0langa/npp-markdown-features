@@ -1,5 +1,6 @@
 #include "plugin/TableEditingController.h"
 
+#include "core/MarkdownDocument.h"
 #include "plugin/NppApi.h"
 
 #include <algorithm>
@@ -7,40 +8,12 @@
 namespace nmf {
 namespace {
 
-class UndoGroup {
-public:
-    explicit UndoGroup(HWND scintilla) : scintilla_(scintilla) {
-        ::SendMessage(scintilla_, npp::SCI_BEGINUNDOACTION, 0, 0);
-    }
-    ~UndoGroup() {
-        ::SendMessage(scintilla_, npp::SCI_ENDUNDOACTION, 0, 0);
-    }
-
-private:
-    HWND scintilla_;
-};
-
 ptrdiff_t LineStart(HWND scintilla, int line) {
     return static_cast<ptrdiff_t>(::SendMessage(scintilla, npp::SCI_POSITIONFROMLINE, line, 0));
 }
 
 ptrdiff_t LineEnd(HWND scintilla, int line) {
     return static_cast<ptrdiff_t>(::SendMessage(scintilla, npp::SCI_GETLINEENDPOSITION, line, 0));
-}
-
-int LineCount(HWND scintilla) {
-    return static_cast<int>(::SendMessage(scintilla, npp::SCI_GETLINECOUNT, 0, 0));
-}
-
-std::string EolText(HWND scintilla) {
-    switch (::SendMessage(scintilla, npp::SCI_GETEOLMODE, 0, 0)) {
-        case 0:
-            return "\r\n";
-        case 1:
-            return "\r";
-        default:
-            return "\n";
-    }
 }
 
 }  // namespace
@@ -58,26 +31,43 @@ std::optional<TableEditingController::TableContext> TableEditingController::Load
         return std::nullopt;
     }
     const auto position = static_cast<ptrdiff_t>(::SendMessage(scintilla, npp::SCI_GETCURRENTPOS, 0, 0));
-    const int caretLine = static_cast<int>(::SendMessage(scintilla, npp::SCI_LINEFROMPOSITION, position, 0));
+    const int caretLine = npp::ScintillaCaretLine(scintilla);
     const auto caretText = npp::ScintillaLineText(scintilla, caretLine);
     if (!IsTableLine(caretText)) {
         return std::nullopt;
     }
+    const MarkdownDocument document(npp::ScintillaLines(scintilla));
+    const auto& lines = document.Lines();
+    const BlockMap blocks(document);
 
     TableContext context;
-    context.caretLine = caretLine;
-    context.firstLine = caretLine;
-    while (context.firstLine > 0 && IsTableLine(npp::ScintillaLineText(scintilla, context.firstLine - 1))) {
-        --context.firstLine;
+    context.firstLine = -1;
+    for (const auto& range : blocks.Tables()) {
+        if (caretLine >= range.first && caretLine <= range.last) {
+            context.firstLine = range.first;
+            context.lastLine = range.last;
+        }
     }
-    context.lastLine = caretLine;
-    const int lineCount = LineCount(scintilla);
-    while (context.lastLine + 1 < lineCount && IsTableLine(npp::ScintillaLineText(scintilla, context.lastLine + 1))) {
-        ++context.lastLine;
+    if (context.firstLine < 0) {
+        // Not a table yet, or an incomplete one: take the lines with pipes.
+        // Pipes in code or HTML, and tables sharing a line with a list or
+        // quote marker, are left alone.
+        const auto usable = [&](int line) {
+            return line >= 0 && line < static_cast<int>(lines.size()) && IsTableLine(lines[static_cast<size_t>(line)]) && !blocks.IsVerbatim(line) && !blocks.IsTable(line);
+        };
+        if (!usable(caretLine)) {
+            return std::nullopt;
+        }
+        context.firstLine = caretLine;
+        while (usable(context.firstLine - 1)) {
+            --context.firstLine;
+        }
+        context.lastLine = caretLine;
+        while (usable(context.lastLine + 1)) {
+            ++context.lastLine;
+        }
     }
-    for (int line = context.firstLine; line <= context.lastLine; ++line) {
-        context.lines.push_back(npp::ScintillaLineText(scintilla, line));
-    }
+    context.lines.assign(lines.begin() + context.firstLine, lines.begin() + context.lastLine + 1);
 
     if (const auto parsed = ParseTable(context.lines)) {
         context.hasDelimiter = true;
@@ -95,9 +85,8 @@ std::optional<TableEditingController::TableContext> TableEditingController::Load
         }
     }
 
-    const auto lineStart = LineStart(scintilla, caretLine);
-    const auto byteColumn = static_cast<size_t>(std::max<ptrdiff_t>(0, position - lineStart));
-    context.cellIndex = std::min(CellIndexForColumn(caretText, byteColumn), context.table.header.empty() ? size_t{0} : context.table.header.size() - 1);
+    const auto beforeCaret = npp::ScintillaText(scintilla, LineStart(scintilla, caretLine), position);
+    context.cellIndex = std::min(CellIndexForColumn(caretText, beforeCaret.size()), context.table.header.empty() ? size_t{0} : context.table.header.size() - 1);
 
     const int offsetInBlock = caretLine - context.firstLine;
     if (offsetInBlock == 0 || (context.hasDelimiter && offsetInBlock == 1)) {
@@ -109,7 +98,7 @@ std::optional<TableEditingController::TableContext> TableEditingController::Load
 }
 
 void TableEditingController::ReplaceBlock(HWND scintilla, const TableContext& context, const std::vector<std::string>& formatted) {
-    const auto eol = EolText(scintilla);
+    const auto eol = npp::ScintillaEol(scintilla);
     std::string replacement;
     for (size_t index = 0; index < formatted.size(); ++index) {
         if (index > 0) {
@@ -136,7 +125,8 @@ void TableEditingController::SelectCell(HWND scintilla, int firstLine, const std
         return;
     }
     const int targetLine = firstLine + lineOffset;
-    const auto ranges = FormattedCellRanges(formatted[static_cast<size_t>(lineOffset)]);
+    const auto& line = formatted[static_cast<size_t>(lineOffset)];
+    const auto ranges = FormattedCellRanges(line);
     if (ranges.empty()) {
         return;
     }
@@ -144,8 +134,8 @@ void TableEditingController::SelectCell(HWND scintilla, int firstLine, const std
     // pressing Tab while Scintilla has a selection indents/replaces instead of
     // firing SCN_CHARADDED, which would eat cell content during navigation.
     const auto& range = ranges[std::min(cellIndex, ranges.size() - 1)];
-    const auto lineStart = LineStart(scintilla, targetLine);
-    ::SendMessage(scintilla, npp::SCI_GOTOPOS, static_cast<WPARAM>(lineStart + static_cast<ptrdiff_t>(range.start)), 0);
+    const auto position = LineStart(scintilla, targetLine) + npp::ScintillaLengthOf(scintilla, line.substr(0, range.start));
+    ::SendMessage(scintilla, npp::SCI_GOTOPOS, static_cast<WPARAM>(position), 0);
 }
 
 bool TableEditingController::NavigateCell(HWND scintilla, bool forward) {
@@ -156,11 +146,11 @@ bool TableEditingController::NavigateCell(HWND scintilla, bool forward) {
         return false;
     }
     auto context = LoadContext(scintilla);
-    if (!context) {
-        return false;
+    if (!context || !context->hasDelimiter) {
+        return false;  // text that merely contains a pipe
     }
 
-    UndoGroup undo(scintilla);
+    npp::UndoGroup undo(scintilla);
     const size_t columns = std::max<size_t>(context->table.header.size(), 1);
     int targetRow = context->bodyRowIndex;
     size_t targetCell = context->cellIndex;
@@ -190,12 +180,12 @@ bool TableEditingController::NavigateCell(HWND scintilla, bool forward) {
     return true;
 }
 
-void TableEditingController::FormatTableAtCaret(HWND scintilla) {
+bool TableEditingController::FormatTableAtCaret(HWND scintilla) {
     auto context = LoadContext(scintilla);
     if (!context) {
-        return;
+        return false;
     }
-    UndoGroup undo(scintilla);
+    npp::UndoGroup undo(scintilla);
     if (!context->hasDelimiter && context->table.rows.empty()) {
         // Scaffolding a fresh header: give the user a row to type into.
         context->table.rows.emplace_back(context->table.header.size(), std::string{});
@@ -203,45 +193,49 @@ void TableEditingController::FormatTableAtCaret(HWND scintilla) {
     const auto formatted = FormatTable(context->table);
     ReplaceBlock(scintilla, *context, formatted);
     SelectCell(scintilla, context->firstLine, formatted, context->bodyRowIndex, context->cellIndex);
+    return true;
 }
 
-void TableEditingController::InsertColumn(HWND scintilla) {
+bool TableEditingController::InsertColumn(HWND scintilla) {
     auto context = LoadContext(scintilla);
     if (!context) {
-        return;
+        return false;
     }
-    UndoGroup undo(scintilla);
+    npp::UndoGroup undo(scintilla);
     InsertTableColumn(context->table, context->cellIndex);
     const auto formatted = FormatTable(context->table);
     ReplaceBlock(scintilla, *context, formatted);
     SelectCell(scintilla, context->firstLine, formatted, context->bodyRowIndex, context->cellIndex + 1);
+    return true;
 }
 
-void TableEditingController::DeleteColumn(HWND scintilla) {
+bool TableEditingController::DeleteColumn(HWND scintilla) {
     auto context = LoadContext(scintilla);
     if (!context) {
-        return;
+        return false;
     }
-    UndoGroup undo(scintilla);
+    npp::UndoGroup undo(scintilla);
     if (!DeleteTableColumn(context->table, context->cellIndex)) {
-        return;
+        return true;
     }
     const auto formatted = FormatTable(context->table);
     ReplaceBlock(scintilla, *context, formatted);
     const size_t columns = context->table.header.size();
     SelectCell(scintilla, context->firstLine, formatted, context->bodyRowIndex, std::min(context->cellIndex, columns - 1));
+    return true;
 }
 
-void TableEditingController::CycleColumnAlignment(HWND scintilla) {
+bool TableEditingController::CycleColumnAlignment(HWND scintilla) {
     auto context = LoadContext(scintilla);
     if (!context) {
-        return;
+        return false;
     }
-    UndoGroup undo(scintilla);
+    npp::UndoGroup undo(scintilla);
     CycleTableColumnAlignment(context->table, context->cellIndex);
     const auto formatted = FormatTable(context->table);
     ReplaceBlock(scintilla, *context, formatted);
     SelectCell(scintilla, context->firstLine, formatted, context->bodyRowIndex, context->cellIndex);
+    return true;
 }
 
 }  // namespace nmf

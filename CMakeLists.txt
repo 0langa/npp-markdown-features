@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(NppMarkdownFeatures VERSION 1.0.2 LANGUAGES C CXX RC)
+project(NppMarkdownFeatures VERSION 1.1.0 LANGUAGES C CXX RC)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,6 +9,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(NOT WIN32)
   message(FATAL_ERROR "NppMarkdownFeatures only builds on Windows.")
 endif()
+
+# Link the C++ runtime into the DLL. Notepad++ does not install it, so the
+# plugin would not load on PCs without the Visual C++ Redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)  # makes the dependencies follow suit
 
 include(FetchContent)
 include(CTest)
@@ -65,7 +70,11 @@ add_library(nmf_core
   src/core/HtmlExport.cpp
   src/core/InlineFormatting.cpp
   src/core/LinkTools.cpp
+  src/core/LineDiff.cpp
   src/core/ListEditing.cpp
+  src/core/MarkdownDocument.cpp
+  src/core/PreviewUrl.cpp
+  src/core/Slug.cpp
   src/core/TableEditing.cpp
   src/core/TocGenerator.cpp
   src/core/MarkdownOutline.cpp
@@ -100,9 +109,9 @@ add_library(NppMarkdownFeatures SHARED
   src/plugin/NppApi.cpp
   src/plugin/TableEditingController.cpp
   src/rendering/WebViewHost.cpp
-  src/ui/AboutDialog.cpp
   src/ui/OutlinePanel.cpp
   src/ui/SettingsDialog.cpp
+  src/ui/StatusLine.cpp
   src/ui/ToolbarIcon.cpp
 )
 set_target_properties(NppMarkdownFeatures PROPERTIES

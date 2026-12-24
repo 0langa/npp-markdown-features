@@ -1,12 +1,38 @@
-#include <winver.h>
+#include <windows.h>
+#ifndef IDC_STATIC
+#define IDC_STATIC (-1)
+#endif
 #include "PluginResources.h"
 #include "PluginVersion.h"
 
 // highlight.js v11.9.0 (BSD-3-Clause, see third_party/highlight/LICENSE).
 IDR_NMF_HLJS RCDATA "../../third_party/highlight/highlight.min.js"
 
-// Mermaid v13.0.0 (MIT and third-party notices, see third_party/mermaid/LICENSE).
+// Mermaid v13.0.0 (MIT, see third_party/mermaid/LICENSE).
 IDR_NMF_MERMAID RCDATA "../../third_party/mermaid/mermaid.min.js"
+
+// A dialog template scales with the display and brings Tab, Enter and Esc
+// handling along. The controls are listed in Tab order.
+IDD_NMF_SETTINGS DIALOGEX 0, 0, 310, 158
+STYLE DS_MODALFRAME | DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Markdown Features Settings"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "&Open Markdown files as", IDC_STATIC, 10, 12, 100, 10
+    COMBOBOX        IDC_NMF_STARTUP_MODE, 115, 10, 185, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "&Markdown extensions", IDC_STATIC, 10, 32, 100, 10
+    EDITTEXT        IDC_NMF_EXTENSIONS, 115, 30, 185, 13, ES_AUTOHSCROLL
+    LTEXT           "Preview &theme", IDC_STATIC, 10, 52, 100, 10
+    COMBOBOX        IDC_NMF_THEME, 115, 50, 185, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Custom &CSS file (optional)", IDC_STATIC, 10, 72, 100, 10
+    EDITTEXT        IDC_NMF_CUSTOM_CSS, 115, 70, 130, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "&Browse...", IDC_NMF_BROWSE_CSS, 250, 69, 50, 15
+    AUTOCHECKBOX    "&Show word count and heading path in the status bar", IDC_NMF_STATS, 10, 91, 290, 12
+    LTEXT           "More switches are in the settings file:", IDC_STATIC, 10, 110, 290, 10
+    LTEXT           "", IDC_NMF_SETTINGS_PATH, 10, 121, 290, 10, SS_PATHELLIPSIS | SS_NOPREFIX
+    DEFPUSHBUTTON   "OK", IDOK, 195, 137, 50, 15
+    PUSHBUTTON      "Cancel", IDCANCEL, 250, 137, 50, 15
+END
 
 // Notepad++ Plugins Admin requires the DLL file version to match the listed version.
 VS_VERSION_INFO VERSIONINFO

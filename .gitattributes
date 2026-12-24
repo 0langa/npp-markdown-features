@@ -1,0 +1,3 @@
+# Vendored files stay byte for byte what upstream published: no line-ending
+# conversion, no whitespace fixes. The hashes are easy to check that way.
+third_party/** -text -whitespace linguist-vendored

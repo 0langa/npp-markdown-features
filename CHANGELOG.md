@@ -8,6 +8,88 @@ The 1.0.0 release completes the ten planned features, each shipped and verified 
 own release. Every version was unit-tested and live-verified against a real Notepad++
 instance before tagging.
 
+## [1.1.0] — unreleased
+
+### Added
+
+- **Mermaid diagrams** in the preview and in printouts, drawn without a network connection.
+  Exported HTML shows a diagram's source text. Thanks to
+  [@soft4rum](https://github.com/0langa/npp-markdown-features/pull/7).
+
+### Security
+
+- Follow Link no longer runs anything. Links to programs and scripts, `file:///` links
+  included, open as text in Notepad++. Links that start another app and links to files on
+  other computers ask first.
+- A Markdown file can no longer open web pages by itself with a
+  `<meta http-equiv="refresh">` tag, and pictures on foreign network shares are not loaded.
+
+### Changed
+
+- **New shortcuts** where Notepad++ already used the old ones, so they never worked: Bold
+  `Ctrl+Alt+Shift+B`, Italic `Ctrl+Alt+Shift+I`, Strikethrough `Ctrl+Alt+Shift+S`, Insert
+  Code Fence `Ctrl+Alt+Shift+C`, Insert Link `Ctrl+Alt+Shift+L`, Format Table
+  `Ctrl+Alt+Shift+T`.
+- The preview is strictly read-only. Typing and editing shortcuts no longer change the hidden
+  source; editing commands from the menu or toolbar switch to the source first.
+- Notepad++ shortcuts now work while the preview has the focus, not only `Ctrl+W`, search and
+  the preview toggle. The page keeps the keys for scrolling, copying, zoom and printing. Go to
+  Line and bookmark navigation reveal the source.
+- Word count and heading path moved to the wide left part of the status bar, where they are
+  no longer cut off. They can be switched off in the settings.
+- Settings has a choice for how Markdown files open: last used view, source or preview.
+  Switching views no longer overwrites it.
+- The plugin no longer needs the Visual C++ Redistributable, and the release zip contains the
+  license texts of the bundled libraries.
+
+### Fixed
+
+Preview
+
+- Local images load, including those with spaces or umlauts in their path.
+- Links to headings, footnotes and other files work. Files open in Notepad++, at the linked
+  heading; pictures, PDFs and office documents in their own app.
+- Links that open a new window, `Ctrl`+click and middle click go to the browser instead of a
+  bare window.
+- The reading position survives switching between source and preview at any place in the
+  document.
+- Very large files no longer show the previous document, and going back no longer brings up
+  another file's page.
+- The editor's scrollbars no longer show next to the preview's own. Thanks to
+  [@soft4rum](https://github.com/0langa/npp-markdown-features/pull/6).
+- Without the WebView2 Runtime the editor comes back after the error message instead of
+  staying behind an empty panel. After a crash of the WebView2 process the page loads again.
+- A custom CSS file that is not saved as UTF-8 no longer breaks the preview.
+
+Editing
+
+- Format Document no longer changes how a document renders. It used to turn `* * *` into a
+  list item, edit code in nested or indented code blocks, and merge neighbouring lists.
+- Formatting a table keeps cells beyond the header's last column instead of deleting them.
+- `Tab` only acts in real tables. It used to rewrite any line with a `|`, even in code.
+- Pasting a URL over selected text creates a link again.
+- `Enter` no longer continues "lists" inside code blocks.
+- Renumbering a list keeps nested content attached when a number gains or loses a digit.
+- Insert/Update TOC no longer adds a blank line at the end of the file each time.
+- Insert/Update TOC and Format Document keep the caret, bookmarks and folds in place, and
+  work in ANSI files with special characters.
+
+Outline, table of contents, links and export
+
+- Headings in any language get the same anchors as on GitHub ("Über uns" is `#über-uns`),
+  and so do repeated headings.
+- YAML front matter no longer shows up as a heading.
+- The outline keeps its scroll position while you type.
+- Check Links no longer reports repeated headings, `tel:` links or links inside code, copes
+  with malformed links, and is fast in long documents.
+- Exported HTML no longer contains the local folder path, which broke its links to headings.
+  Relative images keep working when you export to another folder.
+
+Settings
+
+- The dialog supports the `Tab` key, high-DPI displays and dark mode, and has a Browse button
+  for the CSS file. Pressing OK no longer closes the preview.
+
 ## [1.0.2] — 2026-12-19
 
 ### Fixed

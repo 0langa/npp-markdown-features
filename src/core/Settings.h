@@ -10,8 +10,16 @@ enum class DisplayMode {
     Rendered,
 };
 
+// How Markdown files are shown when Notepad++ starts.
+enum class StartupMode {
+    LastUsed,
+    Raw,
+    Rendered,
+};
+
 struct MarkdownViewSettings {
-    DisplayMode defaultMode{DisplayMode::Raw};
+    StartupMode startupMode{StartupMode::LastUsed};
+    DisplayMode lastMode{DisplayMode::Raw};
     std::wstring toggleScope{L"global"};
     std::wstring refreshMode{L"onSave"};
     std::vector<std::wstring> extensions{L".md", L".markdown"};
@@ -36,6 +44,10 @@ struct LinkToolsSettings {
     bool pasteUrlAsLink{true};
 };
 
+struct StatusBarSettings {
+    bool stats{true};  // word count, reading time and heading path
+};
+
 struct AppSettings {
     int schemaVersion{1};
     MarkdownViewSettings markdownView{};
@@ -43,9 +55,12 @@ struct AppSettings {
     ListEditingSettings listEditing{};
     TableEditingSettings tableEditing{};
     LinkToolsSettings linkTools{};
+    StatusBarSettings statusBar{};
 };
 
 std::wstring ToString(DisplayMode mode);
 DisplayMode DisplayModeFromString(const std::wstring& value);
+std::wstring ToString(StartupMode mode);
+StartupMode StartupModeFromString(const std::wstring& value);
 
 }  // namespace nmf

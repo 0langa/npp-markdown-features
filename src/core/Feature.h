@@ -16,14 +16,11 @@ struct HostContext {
 enum class PluginCommand {
     ToggleRenderedView,
     RefreshRenderedView,
-    Settings,
-    About,
 };
 
 struct ActiveDocument {
     HWND scintilla{};
     std::wstring path;
-    bool isUtf8{true};
 };
 
 class Feature {

@@ -3,6 +3,7 @@
 #include "core/Strings.h"
 #include "plugin/NppApi.h"
 
+#include <algorithm>
 #include <commctrl.h>
 #include <cwctype>
 #include <vector>
@@ -25,7 +26,7 @@ void RegisterPanelClass() {
     WNDCLASSEX wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = OutlinePanel::WindowProc;
-    wc.hInstance = ::GetModuleHandle(nullptr);
+    wc.hInstance = npp::PluginInstance();
     wc.hCursor = ::LoadCursor(nullptr, IDC_ARROW);
     wc.lpszClassName = kPanelClass;
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
@@ -97,7 +98,7 @@ bool OutlinePanel::EnsureCreated() {
         480,
         npp_,
         nullptr,
-        ::GetModuleHandle(nullptr),
+        npp::PluginInstance(),
         this);
     return panel_ != nullptr;
 }
@@ -145,14 +146,18 @@ void OutlinePanel::SetOutline(const MarkdownOutline& outline, const std::wstring
     if (panel_ == nullptr) {
         return;
     }
-    const bool sameContent = isMarkdown_ == isMarkdown && documentName_ == documentName && outline_.Headings() == outline.Headings();
-    if (sameContent) {
-        return;
-    }
-    outline_ = outline;
+    const bool sameDocument = isMarkdown_ == isMarkdown && documentName_ == documentName;
+    const auto& before = outline_.Headings();
+    const auto& after = outline.Headings();
+    const bool sameTree = sameDocument && std::equal(before.begin(), before.end(), after.begin(), after.end(), [](const auto& left, const auto& right) {
+        return left.level == right.level && left.text == right.text;
+    });
+    outline_ = outline;  // the lines may have moved
     documentName_ = documentName;
     isMarkdown_ = isMarkdown;
-    RebuildTree();
+    if (!sameTree) {
+        RebuildTree(sameDocument);
+    }
 }
 
 void OutlinePanel::HandleDarkModeChanged() {
@@ -194,10 +199,21 @@ void OutlinePanel::Layout() {
     ::MoveWindow(tree_, margin, margin * 2 + filterHeight, width - 2 * margin, height - filterHeight - 3 * margin, TRUE);
 }
 
-void OutlinePanel::RebuildTree() {
+int OutlinePanel::HeadingIndexOf(HTREEITEM item) const {
+    TVITEM entry{};
+    entry.mask = TVIF_PARAM;
+    entry.hItem = item;
+    return item != nullptr && TreeView_GetItem(tree_, &entry) ? static_cast<int>(entry.lParam) : -1;
+}
+
+void OutlinePanel::RebuildTree(bool keepPosition) {
     if (tree_ == nullptr) {
         return;
     }
+    const int topIndex = keepPosition ? HeadingIndexOf(TreeView_GetFirstVisible(tree_)) : -1;
+    const int selectedIndex = keepPosition ? HeadingIndexOf(TreeView_GetSelection(tree_)) : -1;
+    HTREEITEM top = nullptr;
+    HTREEITEM selected = nullptr;
     ::SendMessage(tree_, WM_SETREDRAW, FALSE, 0);
     TreeView_DeleteAllItems(tree_);
 
@@ -215,7 +231,9 @@ void OutlinePanel::RebuildTree() {
         insert.item.lParam = -1;
         TreeView_InsertItem(tree_, &insert);
     } else {
-        for (const auto& heading : outline_.Headings()) {
+        const auto& headings = outline_.Headings();
+        for (int index = 0; index < static_cast<int>(headings.size()); ++index) {
+            const auto& heading = headings[static_cast<size_t>(index)];
             auto text = Utf8ToWide(heading.text);
             if (!filterLower.empty() && ToLowerCopy(text).find(filterLower) == std::wstring::npos) {
                 continue;
@@ -235,9 +253,11 @@ void OutlinePanel::RebuildTree() {
             insert.hInsertAfter = TVI_LAST;
             insert.item.mask = TVIF_TEXT | TVIF_PARAM;
             insert.item.pszText = text.data();
-            insert.item.lParam = heading.line;
+            insert.item.lParam = index;
             HTREEITEM item = TreeView_InsertItem(tree_, &insert);
             allItems.push_back(item);
+            top = index <= topIndex ? item : top;
+            selected = index == selectedIndex ? item : selected;
             if (filterLower.empty()) {
                 if (static_cast<int>(parents.size()) < heading.level) {
                     parents.resize(heading.level, nullptr);
@@ -264,23 +284,20 @@ void OutlinePanel::RebuildTree() {
     for (HTREEITEM item : allItems) {
         TreeView_Expand(tree_, item, TVE_EXPAND);
     }
+    if (selected != nullptr) {
+        TreeView_SelectItem(tree_, selected);
+    }
+    if (top != nullptr) {
+        TreeView_SelectSetFirstVisible(tree_, top);
+    }
     ::SendMessage(tree_, WM_SETREDRAW, TRUE, 0);
     ::InvalidateRect(tree_, nullptr, TRUE);
 }
 
 void OutlinePanel::JumpToTreeItem(HTREEITEM item) {
-    if (item == nullptr || tree_ == nullptr) {
-        return;
-    }
-    TVITEM tvItem{};
-    tvItem.mask = TVIF_PARAM;
-    tvItem.hItem = item;
-    if (!TreeView_GetItem(tree_, &tvItem)) {
-        return;
-    }
-    const auto line = static_cast<int>(tvItem.lParam);
-    if (line >= 0 && jump_) {
-        jump_(line);
+    const int index = HeadingIndexOf(item);
+    if (index >= 0 && index < static_cast<int>(outline_.Headings().size()) && jump_) {
+        jump_(outline_.Headings()[static_cast<size_t>(index)].line);
     }
 }
 
@@ -296,7 +313,7 @@ void OutlinePanel::OnFilterChanged() {
         return;
     }
     filterText_ = std::move(text);
-    RebuildTree();
+    RebuildTree(false);
 }
 
 LRESULT OutlinePanel::HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -311,7 +328,7 @@ LRESULT OutlinePanel::HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPAR
                 0, 0, 100, 22,
                 hwnd,
                 reinterpret_cast<HMENU>(kFilterId),
-                ::GetModuleHandle(nullptr),
+                npp::PluginInstance(),
                 nullptr);
             tree_ = ::CreateWindowEx(
                 0,
@@ -321,7 +338,7 @@ LRESULT OutlinePanel::HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPAR
                 0, 24, 100, 200,
                 hwnd,
                 nullptr,
-                ::GetModuleHandle(nullptr),
+                npp::PluginInstance(),
                 nullptr);
             if (font_ != nullptr) {
                 ::SendMessage(filter_, WM_SETFONT, reinterpret_cast<WPARAM>(font_), TRUE);
@@ -349,7 +366,8 @@ LRESULT OutlinePanel::HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPAR
                     TVHITTESTINFO hit{};
                     ::GetCursorPos(&hit.pt);
                     ::ScreenToClient(tree_, &hit.pt);
-                    if (HTREEITEM item = TreeView_HitTest(tree_, &hit)) {
+                    HTREEITEM item = TreeView_HitTest(tree_, &hit);
+                    if (item != nullptr && (hit.flags & TVHT_ONITEMBUTTON) == 0) {
                         TreeView_SelectItem(tree_, item);
                         JumpToTreeItem(item);
                     }

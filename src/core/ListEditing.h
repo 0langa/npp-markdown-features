@@ -35,12 +35,16 @@ std::optional<ContinuationResult> ContinuationForLine(const std::string& previou
 // Toggle or add a task checkbox on one line (see command docs in README).
 std::string ToggleTaskCheckbox(const std::string& line);
 
-// Renumber ordered items in a block of lines. Counters are tracked per
-// indent depth; the first item of each depth keeps its starting number.
-std::vector<std::string> RenumberListBlock(const std::vector<std::string>& lines);
+enum class RepeatedNumbers {
+    Count,  // 1. 1. 1. becomes 1. 2. 3.
+    Keep,   // lists written as 1. 1. 1. on purpose stay that way; the item at
+            // `line` was just added and does not count
+};
 
-// True when the line belongs to a list block for renumbering purposes:
-// a list item, an indented continuation, or a quote line.
-bool IsListBlockLine(const std::string& line);
+// Renumber the ordered lists of the outermost list that contains `line`,
+// nested ones included. The first item of each list keeps its number. When a
+// number gains or loses a digit, the item's nested content moves along so it
+// stays part of the item. Returns the new document lines.
+std::vector<std::string> RenumberListAt(const std::vector<std::string>& documentLines, int line, RepeatedNumbers repeated);
 
 }  // namespace nmf

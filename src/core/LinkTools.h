@@ -1,15 +1,19 @@
 #pragma once
 
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace nmf {
 
+class MarkdownDocument;
+
 enum class LinkKind {
-    External,   // scheme:// or mailto:
-    Anchor,     // #heading-slug
-    LocalFile,  // anything else (relative or absolute path)
+    Web,          // http, https and mailto: for the browser or mail client
+    OtherScheme,  // any other scheme, such as tel: or vscode:
+    Anchor,       // #heading-slug
+    LocalFile,    // relative or absolute path, or a file: URL
 };
 
 struct MarkdownLink {
@@ -34,14 +38,54 @@ std::optional<std::string> ResolveReference(const std::vector<std::string>& line
 
 LinkKind ClassifyLinkTarget(const std::string& target);
 
-// Percent-decode a path-ish target and split off a trailing "#fragment".
+// Percent-decoding; malformed sequences are kept as they are.
+std::string PercentDecode(const std::string& value);
+
+// Split a link to a local file into its decoded path and "#fragment"; a
+// "?query" is dropped.
 struct LocalTarget {
     std::string path;
     std::string fragment;
 };
 LocalTarget SplitLocalTarget(const std::string& target);
 
-// GitHub-style slug for matching "#fragment" anchors against heading text.
-std::string GithubSlug(const std::string& headingText);
+// The file a local link points to. Relative paths start at the document's
+// folder; "/path" starts at the enclosing Git repository, like on GitHub.
+std::filesystem::path ResolveLocalPath(const std::wstring& documentPath, const std::string& decodedPath);
+
+// A network path on a server other than the document's own. Merely looking at
+// such a file signs in to that server, so it takes the user's consent.
+bool IsOnForeignServer(const std::filesystem::path& path, const std::wstring& documentPath);
+
+// Whether opening the file with its default app only displays it. Everything
+// else belongs in the editor: a link must never run a program or script.
+bool IsViewableDocument(const std::filesystem::path& path);
+
+// 0-based line that "#fragment" points to: a heading, or raw HTML carrying
+// that id or name. -1 when there is none.
+class AnchorIndex {
+public:
+    explicit AnchorIndex(const MarkdownDocument& document);
+    int Find(const std::string& fragment) const;
+
+private:
+    std::vector<std::pair<std::string, int>> anchors_;  // sorted by name
+};
+
+struct LinkIssue {
+    int line{0};
+    std::string target;
+    std::string reason;
+};
+
+struct LinkReport {
+    int links{0};
+    int unchecked{0};  // web links, other schemes and foreign servers
+    std::vector<LinkIssue> issues;
+};
+
+// Checks every link and image outside code: missing files, headings, link
+// destinations and reference definitions.
+LinkReport CheckDocumentLinks(const MarkdownDocument& document, const std::wstring& documentPath);
 
 }  // namespace nmf

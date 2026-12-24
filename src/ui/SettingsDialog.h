@@ -7,6 +7,8 @@
 
 namespace nmf {
 
-bool ShowSettingsDialog(HWND owner, MarkdownViewSettings& settings, const std::filesystem::path& settingsPath);
+// Edits `settings` in a modal dialog. Returns false, leaving them unchanged,
+// when the user cancels.
+bool ShowSettingsDialog(HWND npp, AppSettings& settings, const std::filesystem::path& settingsPath);
 
 }  // namespace nmf

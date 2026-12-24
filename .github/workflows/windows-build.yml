@@ -10,7 +10,7 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build and test
         run: pwsh ./scripts/build.ps1 -Configuration Release
@@ -19,7 +19,7 @@ jobs:
         run: pwsh ./scripts/package.ps1 -Configuration Release
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: NppMarkdownFeatures-win-x64
           path: dist/NppMarkdownFeatures-v*-win-x64.zip

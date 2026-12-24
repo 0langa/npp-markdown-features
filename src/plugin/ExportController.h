@@ -18,7 +18,7 @@ public:
     // Renders the selection (or whole document) and puts it on the clipboard
     // as both "HTML Format" (rich paste into Word/Outlook/mail) and plain
     // text (the raw HTML). Returns a status message.
-    std::wstring CopyAsHtml(HWND scintilla, const std::wstring& documentPath, const std::string& markdownUtf8);
+    std::wstring CopyAsHtml(HWND scintilla, const std::string& markdownUtf8);
 
     // Exports use the same theme/custom CSS as the rendered view.
     MarkdownRenderer& Renderer();

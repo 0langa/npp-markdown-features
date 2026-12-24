@@ -1,13 +1,12 @@
 #include "core/TocGenerator.h"
 
-#include "core/LinkTools.h"
-#include "core/ListEditing.h"
+#include "core/MarkdownDocument.h"
 #include "core/MarkdownOutline.h"
 #include "core/TableEditing.h"
 
 #include <algorithm>
 #include <cctype>
-#include <map>
+#include <cmark-gfm.h>
 
 namespace nmf {
 namespace {
@@ -31,6 +30,10 @@ std::string ToLowerAscii(std::string value) {
     return value;
 }
 
+bool IsBlank(const std::string& line) {
+    return TrimAscii(line).empty();
+}
+
 struct MarkerRange {
     int start{-1};  // line of <!-- toc -->
     int end{-1};    // line of <!-- /toc -->
@@ -39,9 +42,12 @@ struct MarkerRange {
     }
 };
 
-MarkerRange FindTocMarkers(const std::vector<std::string>& lines) {
+MarkerRange FindTocMarkers(const std::vector<std::string>& lines, const BlockMap& blocks) {
     MarkerRange range;
     for (int index = 0; index < static_cast<int>(lines.size()); ++index) {
+        if (blocks.IsCode(index)) {
+            continue;  // an example of the markers, not the markers
+        }
         const auto trimmed = ToLowerAscii(TrimAscii(lines[static_cast<size_t>(index)]));
         if (range.start < 0 && trimmed == kTocStartMarker) {
             range.start = index;
@@ -53,47 +59,103 @@ MarkerRange FindTocMarkers(const std::vector<std::string>& lines) {
     return range;
 }
 
-bool IsFenceLine(const std::string& line) {
-    const auto trimmed = TrimAscii(line);
-    return trimmed.rfind("```", 0) == 0 || trimmed.rfind("~~~", 0) == 0;
+bool IsWordCharacter(char ch) {
+    return std::isalnum(static_cast<unsigned char>(ch)) != 0 || static_cast<unsigned char>(ch) >= 0x80;
 }
 
-bool IsAtxHeading(const std::string& line) {
-    const auto trimmed = TrimAscii(line);
-    if (trimmed.empty() || trimmed[0] != '#') {
-        return false;
+// Heading text is plain text; escape whatever Markdown would interpret again
+// inside the link, and leave harmless characters such as snake_case readable.
+std::string EscapeLinkText(const std::string& text) {
+    int depth = 0;
+    bool balanced = true;
+    for (const char ch : text) {
+        depth += ch == '[' ? 1 : ch == ']' ? -1 : 0;
+        balanced = balanced && depth >= 0;
     }
-    size_t hashes = 0;
-    while (hashes < trimmed.size() && trimmed[hashes] == '#') {
-        ++hashes;
+    balanced = balanced && depth == 0;
+
+    std::string escaped;
+    for (size_t index = 0; index < text.size(); ++index) {
+        const char ch = text[index];
+        const char previous = index > 0 ? text[index - 1] : ' ';
+        const char next = index + 1 < text.size() ? text[index + 1] : ' ';
+        bool escape = false;
+        switch (ch) {
+            case '\\':
+            case '`':
+            case '*':
+                escape = true;
+                break;
+            case '_':
+                escape = !(IsWordCharacter(previous) && IsWordCharacter(next));
+                break;
+            case '~':
+                escape = previous == '~' || next == '~';
+                break;
+            case '[':
+            case ']':
+                escape = !balanced;
+                break;
+            case '<':
+                escape = IsWordCharacter(next) || next == '/' || next == '!' || next == '?';
+                break;
+            case '&':
+                escape = IsWordCharacter(next) || next == '#';
+                break;
+            default:
+                break;
+        }
+        if (escape) {
+            escaped.push_back('\\');
+        }
+        escaped.push_back(ch);
     }
-    return hashes <= 6 && (hashes == trimmed.size() || trimmed[hashes] == ' ' || trimmed[hashes] == '\t');
+    return escaped;
 }
 
-bool IsBlank(const std::string& line) {
-    return TrimAscii(line).empty();
+struct BulletMarker {
+    int line{0};
+    size_t column{0};
+    char marker{'-'};
+};
+
+// The marker every bullet should have. Neighbouring lists are told apart only
+// by their markers, so a list right after another one gets "*" instead.
+std::vector<BulletMarker> NormalizedBullets(const MarkdownDocument& document) {
+    std::vector<BulletMarker> bullets;
+    cmark_iter* iter = cmark_iter_new(document.Root());
+    cmark_event_type event;
+    while ((event = cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
+        cmark_node* node = cmark_iter_get_node(iter);
+        if (event != CMARK_EVENT_ENTER || cmark_node_get_type(node) != CMARK_NODE_LIST || cmark_node_get_list_type(node) != CMARK_BULLET_LIST) {
+            continue;
+        }
+        int preceding = 0;
+        for (cmark_node* sibling = cmark_node_previous(node); sibling != nullptr && cmark_node_get_type(sibling) == CMARK_NODE_LIST && cmark_node_get_list_type(sibling) == CMARK_BULLET_LIST; sibling = cmark_node_previous(sibling)) {
+            ++preceding;
+        }
+        for (cmark_node* item = cmark_node_first_child(node); item != nullptr; item = cmark_node_next(item)) {
+            const int line = cmark_node_get_start_line(item) - 1;
+            const int column = cmark_node_get_start_column(item) - 1;
+            if (line >= 0 && column >= 0) {
+                bullets.push_back({line, static_cast<size_t>(column), preceding % 2 == 0 ? '-' : '*'});
+            }
+        }
+    }
+    cmark_iter_free(iter);
+    return bullets;
 }
 
 }  // namespace
 
 std::vector<std::string> BuildTocLines(const std::vector<std::string>& documentLines) {
-    const auto markers = FindTocMarkers(documentLines);
-    std::string joined;
-    for (const auto& line : documentLines) {
-        joined += line;
-        joined += '\n';
-    }
-    const auto outline = MarkdownOutline::Parse(joined);
+    const MarkdownDocument document(documentLines);
+    const auto markers = FindTocMarkers(documentLines, BlockMap(document));
+    const MarkdownOutline outline(document);
 
-    // Collect included headings.
-    std::vector<MarkdownHeading> headings;
-    int h1Count = 0;
-    for (const auto& heading : outline.Headings()) {
-        if (heading.level == 1) {
-            ++h1Count;
-        }
-    }
+    const auto h1Count = std::count_if(outline.Headings().begin(), outline.Headings().end(), [](const auto& heading) { return heading.level == 1; });
     bool skippedTitle = false;
+    std::vector<MarkdownHeading> headings;
     for (const auto& heading : outline.Headings()) {
         if (markers.Found() && heading.line >= markers.start && heading.line <= markers.end) {
             continue;
@@ -109,21 +171,11 @@ std::vector<std::string> BuildTocLines(const std::vector<std::string>& documentL
     }
 
     const int minLevel = std::min_element(headings.begin(), headings.end(), [](const auto& a, const auto& b) { return a.level < b.level; })->level;
-
-    std::map<std::string, int> slugCounts;
     std::vector<std::string> toc;
     toc.reserve(headings.size());
     for (const auto& heading : headings) {
-        auto slug = GithubSlug(heading.text);
-        if (slug.empty()) {
-            slug = "section";
-        }
-        const int duplicate = slugCounts[slug]++;
-        if (duplicate > 0) {
-            slug += "-" + std::to_string(duplicate);  // GitHub duplicate style
-        }
         std::string line(static_cast<size_t>(heading.level - minLevel) * 2, ' ');
-        line += "- [" + heading.text + "](#" + slug + ")";
+        line += "- [" + EscapeLinkText(heading.text) + "](#" + heading.anchorId + ")";
         toc.push_back(std::move(line));
     }
     return toc;
@@ -131,23 +183,18 @@ std::vector<std::string> BuildTocLines(const std::vector<std::string>& documentL
 
 std::vector<std::string> UpdateToc(const std::vector<std::string>& documentLines, int caretLine, bool& changed) {
     const auto toc = BuildTocLines(documentLines);
-    const auto markers = FindTocMarkers(documentLines);
+    const MarkdownDocument document(documentLines);
+    const auto markers = FindTocMarkers(documentLines, BlockMap(document));
 
     std::vector<std::string> result;
     result.reserve(documentLines.size() + toc.size() + 2);
     if (markers.Found()) {
-        for (int index = 0; index < static_cast<int>(documentLines.size()); ++index) {
-            if (index == markers.start) {
-                result.push_back(documentLines[static_cast<size_t>(index)]);
-                result.insert(result.end(), toc.begin(), toc.end());
-            } else if (index > markers.start && index < markers.end) {
-                continue;  // old TOC content
-            } else {
-                result.push_back(documentLines[static_cast<size_t>(index)]);
-            }
-        }
+        result.assign(documentLines.begin(), documentLines.begin() + markers.start + 1);
+        result.insert(result.end(), toc.begin(), toc.end());
+        result.insert(result.end(), documentLines.begin() + markers.end, documentLines.end());
     } else {
-        const int insertAt = std::clamp(caretLine, 0, static_cast<int>(documentLines.size()));
+        // Never split the front matter: it only counts at the very top.
+        const int insertAt = std::clamp(caretLine, document.Frontmatter().endLine + 1, static_cast<int>(documentLines.size()));
         result.assign(documentLines.begin(), documentLines.begin() + insertAt);
         result.push_back(kTocStartMarker);
         result.insert(result.end(), toc.begin(), toc.end());
@@ -159,117 +206,94 @@ std::vector<std::string> UpdateToc(const std::vector<std::string>& documentLines
 }
 
 std::vector<std::string> CleanupDocumentLines(std::vector<std::string> lines, const CleanupOptions& options) {
-    // Pass 1: line-local fixes, fence-aware.
-    bool inFence = false;
-    for (auto& line : lines) {
-        const bool fenceLine = IsFenceLine(line);
-        if (fenceLine) {
-            inFence = !inFence;
-            continue;
+    const MarkdownDocument document(lines);
+    const BlockMap blocks(document);
+    const int count = static_cast<int>(lines.size());
+
+    if (options.normalizeBulletMarkers) {
+        for (const auto& bullet : NormalizedBullets(document)) {
+            auto& line = lines[static_cast<size_t>(bullet.line)];
+            if (bullet.column < line.size() && (line[bullet.column] == '*' || line[bullet.column] == '+' || line[bullet.column] == '-')) {
+                line[bullet.column] = bullet.marker;
+            }
         }
-        if (inFence) {
-            continue;
-        }
-        if (options.trimTrailingWhitespace) {
+    }
+
+    if (options.trimTrailingWhitespace) {
+        for (int index = 0; index < count; ++index) {
+            if (blocks.IsVerbatim(index) || blocks.IsInsideInline(index)) {
+                continue;
+            }
+            auto& line = lines[static_cast<size_t>(index)];
             const auto contentEnd = line.find_last_not_of(" \t");
             if (contentEnd == std::string::npos) {
                 line.clear();
-            } else {
-                const size_t trailingSpaces = line.size() - contentEnd - 1;
-                // Two or more trailing spaces form a hard break; keep exactly two.
-                const bool hardBreak = trailingSpaces >= 2 && line.find('\t', contentEnd + 1) == std::string::npos;
-                line.resize(contentEnd + 1);
-                if (hardBreak) {
-                    line += "  ";
-                }
-            }
-        }
-        if (options.normalizeBulletMarkers) {
-            if (const auto item = ParseListItem(line)) {
-                if (!item->isQuote && !item->isOrdered && item->indent.size() <= 3
-                    && (item->bulletChar == '*' || item->bulletChar == '+')) {
-                    const auto markerPos = item->indent.size();
-                    if (markerPos < line.size()) {
-                        line[markerPos] = '-';
-                    }
-                }
-            }
-        }
-    }
-
-    // Pass 2: reformat tables (outside fences).
-    if (options.formatTables) {
-        inFence = false;
-        for (size_t index = 0; index < lines.size();) {
-            if (IsFenceLine(lines[index])) {
-                inFence = !inFence;
-                ++index;
                 continue;
             }
-            if (!inFence && index + 1 < lines.size() && IsTableLine(lines[index])) {
-                const auto span = FindTableBlock(lines, static_cast<int>(index));
-                if (span && span->hasDelimiter) {
-                    const std::vector<std::string> block(lines.begin() + span->firstLine, lines.begin() + span->lastLine + 1);
-                    if (const auto table = ParseTable(block)) {
-                        const auto formatted = FormatTable(*table);
-                        if (formatted.size() == block.size()) {
-                            std::copy(formatted.begin(), formatted.end(), lines.begin() + span->firstLine);
-                        }
-                        index = static_cast<size_t>(span->lastLine) + 1;
-                        continue;
-                    }
-                }
+            const bool hardBreak = blocks.ContinuesParagraph(index) && line.size() >= contentEnd + 3 && line.compare(line.size() - 2, 2, "  ") == 0;
+            line.resize(contentEnd + 1);
+            if (hardBreak) {
+                line += "  ";
             }
-            ++index;
         }
     }
 
-    // Pass 3: blank-line management.
+    if (options.formatTables) {
+        for (const auto& range : blocks.Tables()) {
+            const std::vector<std::string> rows(lines.begin() + range.first, lines.begin() + range.last + 1);
+            if (const auto table = ParseTable(rows)) {
+                const auto formatted = FormatTable(*table);
+                if (formatted.size() == rows.size()) {
+                    std::copy(formatted.begin(), formatted.end(), lines.begin() + range.first);
+                }
+            }
+        }
+    }
+
+    // Where a blank line belongs before or after a line. Only blocks at the top
+    // level qualify: inside a list, a blank line would make the list loose.
+    std::vector<bool> blankBefore(lines.size(), false);
+    std::vector<bool> blankAfter(lines.size(), false);
+    if (options.blankAroundHeadings) {
+        for (const int line : blocks.TopLevelHeadings()) {
+            blankBefore[static_cast<size_t>(line)] = true;
+            blankAfter[static_cast<size_t>(line)] = true;
+        }
+    }
+    if (options.blankAroundFences) {
+        for (const auto& range : blocks.TopLevelFences()) {
+            blankBefore[static_cast<size_t>(range.first)] = true;
+            blankAfter[static_cast<size_t>(range.last)] = true;
+        }
+    }
+
+    int end = count;
+    while (options.singleFinalNewline && end > 0 && !blocks.IsVerbatim(end - 1) && IsBlank(lines[static_cast<size_t>(end) - 1])) {
+        --end;
+    }
+
     std::vector<std::string> result;
     result.reserve(lines.size());
-    inFence = false;
-    int blankRun = 0;
-    for (size_t index = 0; index < lines.size(); ++index) {
-        const auto& line = lines[index];
-        const bool fenceLine = IsFenceLine(line);
-        const bool blank = !inFence && !fenceLine && IsBlank(line);
-
-        if (blank) {
-            ++blankRun;
-            if (options.collapseBlankLines && blankRun > 1) {
-                continue;
-            }
-            result.push_back("");
+    bool previousBlank = false;
+    for (int index = 0; index < end; ++index) {
+        const auto& line = lines[static_cast<size_t>(index)];
+        const bool blank = !blocks.IsVerbatim(index) && IsBlank(line);
+        if (blank && previousBlank && options.collapseBlankLines) {
             continue;
         }
-
-        const bool needsBlankBefore = !inFence
-            && ((options.blankAroundHeadings && IsAtxHeading(line))
-                || (options.blankAroundFences && fenceLine && !inFence));
-        if (needsBlankBefore && !result.empty() && !result.back().empty()) {
+        if (blankBefore[static_cast<size_t>(index)] && !result.empty() && !IsBlank(result.back())) {
             result.push_back("");
         }
         result.push_back(line);
-        blankRun = 0;
-
-        const bool closesFence = fenceLine && inFence;
-        if (fenceLine) {
-            inFence = !inFence;
-        }
-        // Blank line after a heading or a closing fence (unless one follows).
-        const bool needsBlankAfter = !inFence
-            && ((options.blankAroundHeadings && IsAtxHeading(line))
-                || (options.blankAroundFences && closesFence));
-        if (needsBlankAfter && index + 1 < lines.size() && !IsBlank(lines[index + 1])) {
+        previousBlank = blank;
+        if (blankAfter[static_cast<size_t>(index)] && index + 1 < end && !IsBlank(lines[static_cast<size_t>(index) + 1])) {
             result.push_back("");
-            blankRun = 1;
+            previousBlank = true;
         }
     }
 
     if (options.singleFinalNewline) {
-        while (!result.empty() && result.back().empty()) {
-            result.pop_back();
-        }
+        result.push_back("");
     }
     return result;
 }

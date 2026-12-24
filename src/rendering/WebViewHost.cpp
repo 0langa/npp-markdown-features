@@ -1,17 +1,20 @@
 #include "rendering/WebViewHost.h"
 
+#include "core/HtmlExport.h"
+#include "core/LinkTools.h"
+#include "core/PreviewUrl.h"
 #include "core/Strings.h"
 #include "plugin/NppApi.h"
-#include "plugin/PreviewCommands.h"
 #include "plugin/PluginResources.h"
+#include "plugin/PreviewCommands.h"
+#include "rendering/PreviewScript.h"
 #include "rendering/WebViewUserDataFolder.h"
 
 #include <algorithm>
-#include <cctype>
-#include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <nlohmann/json.hpp>
-#include <shellapi.h>
+#include <shlwapi.h>
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
@@ -20,54 +23,33 @@ namespace nmf {
 namespace {
 
 constexpr wchar_t kHostWindowClass[] = L"NppMarkdownFeaturesWebViewHost";
-constexpr UINT kRunCommand = WM_APP + 1;
+constexpr UINT kFocusPage = WM_APP + 1;
+constexpr UINT kOpenLink = WM_APP + 2;     // lParam: std::string* the receiver frees
+constexpr UINT kUnavailable = WM_APP + 3;  // wParam: HRESULT
+constexpr UINT kRestart = WM_APP + 4;
+constexpr UINT_PTR kLayoutTimer = 1;
 
-std::wstring Utf8HtmlToWide(const std::string& html) {
-    return Utf8ToWide(html);
-}
+// Always show the current files, and run nothing on the page: the sandbox stops
+// scripts, forms and automatic redirects. Links work, FollowLink handles them.
+constexpr wchar_t kResponseHeaders[] = L"Cache-Control: no-store\r\nContent-Security-Policy: sandbox allow-same-origin allow-popups\r\n";
 
-// Anchor ids are generated slugs; keep the embedded JS literal safe regardless.
-std::wstring SanitizeAnchorForScript(const std::string& anchorId) {
-    std::string sanitized;
-    sanitized.reserve(anchorId.size());
-    for (const char ch : anchorId) {
-        if (std::isalnum(static_cast<unsigned char>(ch)) != 0 || ch == '-' || ch == '_') {
-            sanitized.push_back(ch);
-        }
-    }
-    return Utf8ToWide(sanitized);
-}
-
-bool IsExternalUri(const std::wstring& uri) {
-    const auto lower = ToLower(uri);
-    return lower.rfind(L"http://", 0) == 0 || lower.rfind(L"https://", 0) == 0 || lower.rfind(L"mailto:", 0) == 0;
-}
+constexpr UINT kSciSetHScrollBar = 2130;
+constexpr UINT kSciGetHScrollBar = 2131;
+constexpr UINT kSciSetVScrollBar = 2280;
+constexpr UINT kSciGetVScrollBar = 2281;
 
 // Embedded scripts are injected via ExecuteScript (host-privileged), so page
 // scripts stay disabled and Markdown content cannot run its own JavaScript.
 std::wstring ReadEmbeddedScript(int resourceId) {
-    HMODULE module = nullptr;
-    ::GetModuleHandleExW(
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-        reinterpret_cast<LPCWSTR>(&ReadEmbeddedScript),
-        &module);
-    if (module == nullptr) {
-        return {};
-    }
+    HMODULE module = npp::PluginInstance();
     HRSRC resource = ::FindResource(module, MAKEINTRESOURCE(resourceId), RT_RCDATA);
     if (resource == nullptr) {
         return {};
     }
     HGLOBAL handle = ::LoadResource(module, resource);
     const auto size = ::SizeofResource(module, resource);
-    if (handle == nullptr || size == 0) {
-        return {};
-    }
-    const auto* data = static_cast<const char*>(::LockResource(handle));
-    if (data == nullptr) {
-        return {};
-    }
-    return Utf8ToWide(std::string(data, size));
+    const auto* data = handle != nullptr ? static_cast<const char*>(::LockResource(handle)) : nullptr;
+    return data != nullptr ? Utf8ToWide(std::string(data, size)) : std::wstring{};
 }
 
 const std::wstring& HighlightScript() {
@@ -88,12 +70,39 @@ void RegisterHostWindowClass() {
     WNDCLASSEX wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = WebViewHost::WindowProc;
-    wc.hInstance = ::GetModuleHandle(nullptr);
+    wc.hInstance = npp::PluginInstance();
     wc.hCursor = ::LoadCursor(nullptr, IDC_ARROW);
     wc.lpszClassName = kHostWindowClass;
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     ::RegisterClassEx(&wc);
     registered = true;
+}
+
+template <typename Args>
+std::wstring UriOf(Args* args) {
+    LPWSTR raw = nullptr;
+    if (FAILED(args->get_Uri(&raw)) || raw == nullptr) {
+        return {};
+    }
+    std::wstring uri(raw);
+    ::CoTaskMemFree(raw);
+    return uri;
+}
+
+// Addresses that are absolute on disk cannot resolve against the page's own
+// address, so point them into the preview explicitly.
+std::string ServeAbsolutePaths(const std::string& html, unsigned generation, const std::wstring& documentPath) {
+    return RewriteUrls(html, [&](const std::string& url) -> std::optional<std::string> {
+        if (ClassifyLinkTarget(url) != LinkKind::LocalFile) {
+            return std::nullopt;
+        }
+        const auto target = SplitLocalTarget(url);
+        if (!std::filesystem::path(Utf8ToWideLossy(target.path)).has_root_path()) {
+            return std::nullopt;
+        }
+        const auto address = PreviewUrl(generation, ResolveLocalPath(documentPath, target.path).wstring());
+        return target.fragment.empty() ? address : address + "#" + target.fragment;
+    });
 }
 
 }  // namespace
@@ -104,104 +113,85 @@ WebViewHost::~WebViewHost() {
     Destroy();
 }
 
-void WebViewHost::SetCommandTarget(HWND window, int toggleCommand) {
-    commandTarget_ = window;
-    toggleCommand_ = toggleCommand;
+void WebViewHost::SetCallbacks(Callbacks callbacks) {
+    callbacks_ = std::move(callbacks);
 }
 
 bool WebViewHost::IsVisibleFor(HWND scintilla) const {
     return parentScintilla_ == scintilla && hostWindow_ && ::IsWindowVisible(hostWindow_);
 }
 
-void WebViewHost::HandleAccelerator(ICoreWebView2AcceleratorKeyPressedEventArgs* args) {
-    COREWEBVIEW2_KEY_EVENT_KIND kind{};
-    UINT key{};
-    if (!args || !commandTarget_ || !IsVisibleFor(parentScintilla_)
-        || FAILED(args->get_KeyEventKind(&kind)) || kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
-        || FAILED(args->get_VirtualKey(&key))) {
-        return;
-    }
-
-    const auto down = [](int vk) { return (::GetKeyState(vk) & 0x8000) != 0; };
-    const bool ctrl = down(VK_CONTROL), shift = down(VK_SHIFT), alt = down(VK_MENU);
-    UINT command = preview::Shortcut(key, ctrl, shift, alt);
-    npp::ShortcutKey toggle{};
-    if (::SendMessage(commandTarget_, npp::NPPM_GETSHORTCUTBYCMDID, toggleCommand_, reinterpret_cast<LPARAM>(&toggle))
-        && toggle._key == key && toggle._isCtrl == ctrl && toggle._isShift == shift && toggle._isAlt == alt) {
-        command = toggleCommand_;
-    }
-    if (!command) return;
-
-    // WebView2 blocks synchronous browser calls during this callback. Defer the
-    // command, and never close another tab if the active buffer changed meanwhile.
-    args->put_Handled(TRUE);
-    COREWEBVIEW2_PHYSICAL_KEY_STATUS status{};
-    if (SUCCEEDED(args->get_PhysicalKeyStatus(&status)) && status.WasKeyDown) return;
-    ::PostMessage(hostWindow_, kRunCommand, command, previewBuffer_);
+bool WebViewHost::OwnsWindow(HWND window) const {
+    return hostWindow_ != nullptr && window != nullptr && (window == hostWindow_ || ::IsChild(hostWindow_, window));
 }
 
-bool WebViewHost::ShowHtml(HWND scintillaParent, const std::string& html, const std::wstring& sourcePath, const ScrollTarget& scrollTarget) {
+void WebViewHost::ShowHtml(HWND scintillaParent, const std::string& html, const std::wstring& sourcePath, const ScrollTarget& scrollTarget) {
     parentScintilla_ = scintillaParent;
-    previewBuffer_ = ::SendMessage(commandTarget_, npp::NPPM_GETCURRENTBUFFERID, 0, 0);
     sourcePath_ = sourcePath;
-    highlightPending_ = html.find("<pre") != std::string::npos;
-    mermaidPending_ = html.find("language-mermaid") != std::string::npos;
-    ++mermaidRenderId_;
-    pendingHtml_ = Utf8HtmlToWide(html);
-    pendingScrollTarget_ = scrollTarget;
-    pendingScrollTarget_.ratio = std::clamp(pendingScrollTarget_.ratio, 0.0, 1.0);
+    ++generation_;
+    html_ = ServeAbsolutePaths(html, generation_, sourcePath_);
+    pageReady_ = false;
+    pageLoaded_ = false;
+    scrollTarget_ = scrollTarget;
+    scrollTarget_.ratio = std::clamp(scrollTarget_.ratio, 0.0, 1.0);
     if (!EnsureHostWindow(scintillaParent)) {
-        return false;
+        return;
     }
+    HideEditorScrollbars(scintillaParent);
     ::ShowWindow(hostWindow_, SW_SHOW);
-    ::SetTimer(hostWindow_, 1, 250, nullptr);
+    ::SetTimer(hostWindow_, kLayoutTimer, 250, nullptr);
     Resize();
-    if (!EnsureWebView()) {
-        return false;
-    }
-    NavigatePendingHtml();
-    return true;
+    EnsureWebView();
+    Navigate();
+    TakeFocus();
 }
 
 ScrollTarget WebViewHost::Hide() {
-    CaptureScrollRatio();
     if (hostWindow_ != nullptr) {
-        ::KillTimer(hostWindow_, 1);
-        const auto focus = ::GetFocus();
-        if (focus == hostWindow_ || ::IsChild(hostWindow_, focus)) {
+        ::KillTimer(hostWindow_, kLayoutTimer);
+        const bool focused = OwnsWindow(::GetFocus());
+        ::ShowWindow(hostWindow_, SW_HIDE);
+        if (focused) {
             ::SetFocus(parentScintilla_);
         }
-        ::ShowWindow(hostWindow_, SW_HIDE);
     }
-    return lastScrollTarget_;
+    RestoreEditorScrollbars();
+    return scrollTarget_;
 }
 
 ScrollTarget WebViewHost::LastScrollTarget() const {
-    return lastScrollTarget_;
+    return scrollTarget_;
 }
 
 void WebViewHost::ScrollToSourceLine(double sourceLine) {
-    if (!webView_) {
-        return;
+    scrollTarget_ = {scrollTarget_.ratio, sourceLine};
+    if (pageReady_) {
+        PlacePage(scrollTarget_);
     }
-    pendingScrollTarget_ = ScrollTarget{lastScrollTarget_.ratio, {}, sourceLine};
-    ApplyPendingScroll();
 }
 
-void WebViewHost::PrintRendered() {
-    if (!webView_) {
+void WebViewHost::TakeFocus() {
+    if (hostWindow_ != nullptr) {
+        ::PostMessage(hostWindow_, kFocusPage, 0, 0);
+    }
+}
+
+void WebViewHost::Print() {
+    printPending_ = true;
+    PrintIfComplete();
+}
+
+void WebViewHost::PrintIfComplete() {
+    if (!printPending_ || !webView_ || !pageLoaded_ || !diagramsDrawn_) {
         return;
     }
+    printPending_ = false;
     ComPtr<ICoreWebView2_16> webView16;
     if (SUCCEEDED(webView_.As(&webView16)) && webView16) {
         webView16->ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER);
         return;
     }
     webView_->ExecuteScript(L"window.print();", nullptr);
-}
-
-void WebViewHost::SetPrintPending() {
-    printPending_ = true;
 }
 
 double WebViewHost::ZoomFactor() const {
@@ -229,17 +219,39 @@ void WebViewHost::Resize() {
 }
 
 void WebViewHost::Destroy() {
+    RestoreEditorScrollbars();
     if (controller_) {
         controller_->Close();
     }
-    webView_.Reset();
-    controller_.Reset();
-    environment_.Reset();
+    ReleaseWebView();
     if (hostWindow_ != nullptr) {
-        ::KillTimer(hostWindow_, 1);
+        ::KillTimer(hostWindow_, kLayoutTimer);
         ::DestroyWindow(hostWindow_);
         hostWindow_ = nullptr;
     }
+}
+
+void WebViewHost::HideEditorScrollbars(HWND scintilla) {
+    if (scintilla == scrollbarsHiddenOn_) {
+        return;
+    }
+    RestoreEditorScrollbars();
+    savedVScrollBar_ = ::SendMessage(scintilla, kSciGetVScrollBar, 0, 0) != 0;
+    savedHScrollBar_ = ::SendMessage(scintilla, kSciGetHScrollBar, 0, 0) != 0;
+    ::SendMessage(scintilla, kSciSetVScrollBar, FALSE, 0);
+    ::SendMessage(scintilla, kSciSetHScrollBar, FALSE, 0);
+    scrollbarsHiddenOn_ = scintilla;
+}
+
+void WebViewHost::RestoreEditorScrollbars() {
+    if (scrollbarsHiddenOn_ == nullptr) {
+        return;
+    }
+    if (::IsWindow(scrollbarsHiddenOn_)) {
+        ::SendMessage(scrollbarsHiddenOn_, kSciSetVScrollBar, savedVScrollBar_ ? TRUE : FALSE, 0);
+        ::SendMessage(scrollbarsHiddenOn_, kSciSetHScrollBar, savedHScrollBar_ ? TRUE : FALSE, 0);
+    }
+    scrollbarsHiddenOn_ = nullptr;
 }
 
 bool WebViewHost::EnsureHostWindow(HWND scintillaParent) {
@@ -264,31 +276,30 @@ bool WebViewHost::EnsureHostWindow(HWND scintillaParent) {
         0,
         scintillaParent,
         nullptr,
-        ::GetModuleHandle(nullptr),
+        npp::PluginInstance(),
         this);
     return hostWindow_ != nullptr;
 }
 
-bool WebViewHost::EnsureWebView() {
-    if (webView_) {
-        return true;
-    }
-    if (webViewCreating_) {
-        return true;
+void WebViewHost::EnsureWebView() {
+    if (webView_ || webViewCreating_) {
+        return;
     }
     webViewCreating_ = true;
     const auto userDataFolder = DefaultWebViewUserDataFolder();
-    std::filesystem::create_directories(userDataFolder);
-    userDataFolder_ = userDataFolder.wstring();
-    const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
+    std::error_code ec;
+    std::filesystem::create_directories(userDataFolder, ec);
+    const HRESULT started = CreateCoreWebView2EnvironmentWithOptions(
         nullptr,
-        userDataFolder_.c_str(),
+        userDataFolder.c_str(),
         nullptr,
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
             [this](HRESULT result, ICoreWebView2Environment* environment) -> HRESULT {
-                webViewCreating_ = false;
-                if (FAILED(result) || environment == nullptr || hostWindow_ == nullptr) {
-                    SetWebViewCreationErrorShown();
+                if (hostWindow_ == nullptr) {
+                    return S_OK;  // shut down in the meantime
+                }
+                if (FAILED(result) || environment == nullptr) {
+                    ReportUnavailable(result);
                     return S_OK;
                 }
                 environment_ = environment;
@@ -296,276 +307,327 @@ bool WebViewHost::EnsureWebView() {
                     hostWindow_,
                     Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                         [this](HRESULT controllerResult, ICoreWebView2Controller* controller) -> HRESULT {
-                            if (FAILED(controllerResult) || controller == nullptr) {
-                                SetWebViewCreationErrorShown();
+                            if (hostWindow_ == nullptr) {
                                 return S_OK;
                             }
-                            controller_ = controller;
-                            EventRegistrationToken keyToken{};
-                            controller_->add_AcceleratorKeyPressed(
-                                Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
-                                    [this](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
-                                        HandleAccelerator(args);
-                                        return S_OK;
-                                    }).Get(),
-                                &keyToken);
-                            controller_->put_ZoomFactor(zoomFactor_);
-                            EventRegistrationToken zoomToken{};
-                            controller_->add_ZoomFactorChanged(
-                                Callback<ICoreWebView2ZoomFactorChangedEventHandler>(
-                                    [this](ICoreWebView2Controller* sender, IUnknown*) -> HRESULT {
-                                        double zoom = 1.0;
-                                        if (sender != nullptr && SUCCEEDED(sender->get_ZoomFactor(&zoom))) {
-                                            zoomFactor_ = zoom;
-                                        }
-                                        return S_OK;
-                                    })
-                                    .Get(),
-                                &zoomToken);
-                            controller_->get_CoreWebView2(&webView_);
-                            if (webView_) {
-                                ComPtr<ICoreWebView2Settings> settings;
-                                if (SUCCEEDED(webView_->get_Settings(&settings)) && settings) {
-                                    settings->put_IsScriptEnabled(FALSE);
-                                    settings->put_AreDefaultContextMenusEnabled(TRUE);
-                                    settings->put_AreDevToolsEnabled(TRUE);
-                                }
-                                EventRegistrationToken token{};
-                                webView_->add_NavigationStarting(
-                                    Callback<ICoreWebView2NavigationStartingEventHandler>(
-                                        [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
-                                            LPWSTR uriRaw = nullptr;
-                                            if (SUCCEEDED(args->get_Uri(&uriRaw)) && uriRaw != nullptr) {
-                                                std::wstring uri(uriRaw);
-                                                ::CoTaskMemFree(uriRaw);
-                                                if (IsExternalUri(uri)) {
-                                                    args->put_Cancel(TRUE);
-                                                    ::ShellExecute(nullptr, L"open", uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                                                }
-                                            }
-                                            return S_OK;
-                                        })
-                                        .Get(),
-                                    &token);
-                                EventRegistrationToken navigationCompletedToken{};
-                                webView_->add_NavigationCompleted(
-                                    Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                                        [this](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
-                                            // Highlight first, then render diagrams before positioning.
-                                            if (highlightPending_) {
-                                                highlightPending_ = false;
-                                                const auto& hljs = HighlightScript();
-                                                if (!hljs.empty()) {
-                                                    webView_->ExecuteScript(hljs.c_str(), nullptr);
-                                                    webView_->ExecuteScript(L"if (window.hljs) { hljs.highlightAll(); }", nullptr);
-                                                }
-                                            }
-                                            if (mermaidPending_) {
-                                                mermaidPending_ = false;
-                                                const auto& mermaid = MermaidScript();
-                                                if (!mermaid.empty()) {
-                                                    std::wstring script = mermaid;
-                                                    script += LR"JS(
-(async () => {
-  try {
-    const rgb = getComputedStyle(document.body).backgroundColor.match(/\d+/g);
-    const luminance = rgb && rgb.length >= 3
-      ? (0.2126 * Number(rgb[0]) + 0.7152 * Number(rgb[1]) + 0.0722 * Number(rgb[2]))
-      : 255;
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      theme: luminance < 128 ? 'dark' : 'default'
-    });
-    const blocks = Array.from(document.querySelectorAll('pre code.language-mermaid'));
-    await Promise.all(blocks.map(async (code, index) => {
-      const pre = code.closest('pre');
-      if (!pre) return;
-      try {
-        const { svg, bindFunctions } = await mermaid.render(
-          'nmf-mermaid-' + index,
-          code.textContent || ''
-        );
-        const diagram = document.createElement('div');
-        diagram.className = 'nmf-mermaid';
-        const sourcepos = pre.getAttribute('data-sourcepos');
-        if (sourcepos) diagram.setAttribute('data-sourcepos', sourcepos);
-        diagram.innerHTML = svg;
-        pre.replaceWith(diagram);
-        if (bindFunctions) bindFunctions(diagram);
-      } catch (error) {
-        console.error('Unable to render Mermaid diagram', error);
-      }
-    }));
-  } catch (error) {
-    console.error('Mermaid rendering failed', error);
-  } finally {
-    window.chrome.webview.postMessage('nmf-mermaid-rendered-)JS";
-                                                    script += std::to_wstring(mermaidRenderId_);
-                                                    script += LR"JS(');
-  }
-})();
-)JS";
-                                                    webView_->ExecuteScript(script.c_str(), nullptr);
-                                                    return S_OK;
-                                                }
-                                            }
-                                            CompletePendingRender();
-                                            return S_OK;
-                                        })
-                                        .Get(),
-                                    &navigationCompletedToken);
-                                EventRegistrationToken messageToken{};
-                                webView_->add_WebMessageReceived(
-                                    Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                                        [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
-                                            LPWSTR messageRaw = nullptr;
-                                            if (SUCCEEDED(args->TryGetWebMessageAsString(&messageRaw)) && messageRaw != nullptr) {
-                                                const std::wstring message(messageRaw);
-                                                ::CoTaskMemFree(messageRaw);
-                                                if (message == L"nmf-mermaid-rendered-" + std::to_wstring(mermaidRenderId_)) {
-                                                    CompletePendingRender();
-                                                }
-                                            }
-                                            return S_OK;
-                                        })
-                                        .Get(),
-                                    &messageToken);
+                            if (FAILED(controllerResult) || controller == nullptr) {
+                                ReportUnavailable(controllerResult);
+                                return S_OK;
                             }
-                            Resize();
-                            NavigatePendingHtml();
+                            webViewCreating_ = false;
+                            OnControllerCreated(controller);
                             return S_OK;
                         })
                         .Get());
                 return S_OK;
             })
             .Get());
-    if (FAILED(hr)) {
-        webViewCreating_ = false;
-        SetWebViewCreationErrorShown();
-        return false;
-    }
-    return true;
-}
-
-void WebViewHost::NavigatePendingHtml() {
-    if (webView_ && !pendingHtml_.empty()) {
-        webView_->NavigateToString(pendingHtml_.c_str());
+    if (FAILED(started)) {
+        ReportUnavailable(started);
     }
 }
 
-void WebViewHost::ApplyPendingScroll() {
+void WebViewHost::OnControllerCreated(ICoreWebView2Controller* controller) {
+    controller_ = controller;
+    controller_->get_CoreWebView2(&webView_);
     if (!webView_) {
+        ReportUnavailable(E_FAIL);
         return;
     }
-    // Priority: fractional source line against data-sourcepos blocks, then
-    // heading anchor, then plain viewport ratio.
-    std::wstring script = L"(() => {\n";
-    script += L"const line = " + std::to_wstring(pendingScrollTarget_.sourceLine) + L";\n";
-    script += L"const anchorId = '" + SanitizeAnchorForScript(pendingScrollTarget_.anchorId) + L"';\n";
-    script += L"const ratio = " + std::to_wstring(std::clamp(pendingScrollTarget_.ratio, 0.0, 1.0)) + L";\n";
-    script += LR"JS(const pad = 8;
-if (line >= 1) {
-  let best = null;
-  for (const el of document.querySelectorAll('[data-sourcepos]')) {
-    const m = /^(\d+):\d+-(\d+):\d+$/.exec(el.getAttribute('data-sourcepos'));
-    if (!m) continue;
-    const s = +m[1];
-    const e = +m[2];
-    if (s <= line && (!best || s >= best.s)) best = { el, s, e };
-  }
-  if (best) {
-    const rect = best.el.getBoundingClientRect();
-    const span = best.e - best.s + 1;
-    const frac = Math.min(1, Math.max(0, (line - best.s) / span));
-    const top = window.scrollY + rect.top + rect.height * frac;
-    window.scrollTo(0, Math.max(0, top - pad));
-    return true;
-  }
-}
-if (anchorId) {
-  const anchor = document.getElementById(anchorId);
-  if (anchor) { anchor.scrollIntoView({ block: 'start' }); return true; }
-}
-const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-window.scrollTo(0, max * ratio);
-return true;
-})();)JS";
-    webView_->ExecuteScript(script.c_str(), nullptr);
-    lastScrollTarget_ = pendingScrollTarget_;
-}
 
-void WebViewHost::CompletePendingRender() {
-    ApplyPendingScroll();
-    if (printPending_) {
-        printPending_ = false;
-        PrintRendered();
-    }
-}
+    EventRegistrationToken token{};
+    controller_->add_AcceleratorKeyPressed(
+        Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+            [this](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
+                HandleAccelerator(args);
+                return S_OK;
+            })
+            .Get(),
+        &token);
+    controller_->put_ZoomFactor(zoomFactor_);
+    controller_->add_ZoomFactorChanged(
+        Callback<ICoreWebView2ZoomFactorChangedEventHandler>(
+            [this](ICoreWebView2Controller* sender, IUnknown*) -> HRESULT {
+                double zoom = 1.0;
+                if (sender != nullptr && SUCCEEDED(sender->get_ZoomFactor(&zoom))) {
+                    zoomFactor_ = zoom;
+                }
+                return S_OK;
+            })
+            .Get(),
+        &token);
 
-void WebViewHost::CaptureScrollRatio() {
-    if (!webView_) {
-        return;
+    ComPtr<ICoreWebView2Settings> settings;
+    if (SUCCEEDED(webView_->get_Settings(&settings)) && settings) {
+        settings->put_IsScriptEnabled(FALSE);
+        settings->put_AreDefaultContextMenusEnabled(TRUE);
+        settings->put_AreDevToolsEnabled(TRUE);
     }
-    // Capture the innermost data-sourcepos block crossing the viewport top and
-    // interpolate a fractional source line inside it; keep anchor and ratio as
-    // fallback channels for documents without sourcepos data.
-    webView_->ExecuteScript(
-        LR"JS((() => {
-const pad = 8;
-const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-let line = -1;
-let bestTop = -1e9;
-for (const el of document.querySelectorAll('[data-sourcepos]')) {
-  const rect = el.getBoundingClientRect();
-  if (rect.height <= 0) continue;
-  const m = /^(\d+):\d+-(\d+):\d+$/.exec(el.getAttribute('data-sourcepos'));
-  if (!m) continue;
-  if (rect.top <= pad && rect.bottom > pad && rect.top >= bestTop) {
-    bestTop = rect.top;
-    const s = +m[1];
-    const e = +m[2];
-    const frac = Math.min(1, Math.max(0, (pad - rect.top) / rect.height));
-    line = s + frac * (e - s + 1);
-  }
-}
-let anchorId = '';
-for (const h of document.querySelectorAll('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]')) {
-  if (h.getBoundingClientRect().top <= pad) anchorId = h.id || anchorId;
-}
-return { ratio: window.scrollY / max, line: line, anchorId: anchorId };
-})();)JS",
-        Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-            [this](HRESULT result, LPCWSTR jsonResult) -> HRESULT {
-                if (SUCCEEDED(result) && jsonResult != nullptr) {
-                    try {
-                        const auto parsed = nlohmann::json::parse(WideToUtf8(jsonResult));
-                        if (parsed.is_object()) {
-                            lastScrollTarget_.ratio = std::clamp(parsed.value("ratio", 0.0), 0.0, 1.0);
-                            lastScrollTarget_.sourceLine = parsed.value("line", -1.0);
-                            lastScrollTarget_.anchorId = parsed.value("anchorId", std::string{});
-                        }
-                    } catch (...) {
-                        // Keep the previous capture on malformed results.
+
+    webView_->AddWebResourceRequestedFilter((std::wstring(kPreviewOrigin) + L"*").c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    webView_->add_WebResourceRequested(
+        Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+            [this](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+                ComPtr<ICoreWebView2WebResourceRequest> request;
+                if (SUCCEEDED(args->get_Request(&request)) && request) {
+                    args->put_Response(Respond(UriOf(request.Get())).Get());
+                }
+                return S_OK;
+            })
+            .Get(),
+        &token);
+    webView_->add_NavigationStarting(
+        Callback<ICoreWebView2NavigationStartingEventHandler>(
+            [this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                OnNavigationStarting(args);
+                return S_OK;
+            })
+            .Get(),
+        &token);
+    // Links with a target window, and Ctrl or middle clicks.
+    webView_->add_NewWindowRequested(
+        Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+            [this](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+                BOOL userInitiated = FALSE;
+                args->get_IsUserInitiated(&userInitiated);
+                args->put_Handled(TRUE);
+                FollowLink(UriOf(args), userInitiated != FALSE);
+                return S_OK;
+            })
+            .Get(),
+        &token);
+    ComPtr<ICoreWebView2_2> webView2;
+    if (SUCCEEDED(webView_.As(&webView2)) && webView2) {
+        webView2->add_DOMContentLoaded(
+            Callback<ICoreWebView2DOMContentLoadedEventHandler>(
+                [this](ICoreWebView2*, ICoreWebView2DOMContentLoadedEventArgs* args) -> HRESULT {
+                    UINT64 id = 0;
+                    if (SUCCEEDED(args->get_NavigationId(&id)) && id == navigationId_) {
+                        OnPageReady();
                     }
+                    return S_OK;
+                })
+                .Get(),
+            &token);
+    }
+    webView_->add_NavigationCompleted(
+        Callback<ICoreWebView2NavigationCompletedEventHandler>(
+            [this](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                // Replaced renderings complete too, as cancelled navigations.
+                UINT64 id = 0;
+                if (SUCCEEDED(args->get_NavigationId(&id)) && id == navigationId_) {
+                    OnPageLoaded();
+                }
+                return S_OK;
+            })
+            .Get(),
+        &token);
+
+    webView_->add_WebMessageReceived(
+        Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+            [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                // Only kDiagramScript sends one, when it is done.
+                LPWSTR page = nullptr;
+                if (SUCCEEDED(args->get_Source(&page)) && page != nullptr) {
+                    if (IsCurrentPage(page)) {
+                        diagramsDrawn_ = true;
+                        PrintIfComplete();
+                    }
+                    ::CoTaskMemFree(page);
+                }
+                return S_OK;
+            })
+            .Get(),
+        &token);
+    webView_->add_ProcessFailed(
+        Callback<ICoreWebView2ProcessFailedEventHandler>(
+            [this](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+                COREWEBVIEW2_PROCESS_FAILED_KIND kind{};
+                args->get_ProcessFailedKind(&kind);
+                OnProcessFailed(kind);
+                return S_OK;
+            })
+            .Get(),
+        &token);
+
+    Resize();
+    Navigate();
+    TakeFocus();
+}
+
+// The browser runs in its own processes, which can crash or be ended. Load the
+// page again, but only once in case the page itself is the reason.
+void WebViewHost::OnProcessFailed(COREWEBVIEW2_PROCESS_FAILED_KIND kind) {
+    const bool browser = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+    if (!browser && kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) {
+        return;  // helper processes restart by themselves
+    }
+    pageReady_ = false;
+    if (browser) {
+        ::PostMessage(hostWindow_, kRestart, 0, 0);
+    } else if (recoveredGeneration_ != generation_) {
+        recoveredGeneration_ = generation_;
+        Navigate();
+    }
+}
+
+void WebViewHost::ReleaseWebView() {
+    webView_.Reset();
+    controller_.Reset();
+    environment_.Reset();
+}
+
+void WebViewHost::ReportUnavailable(HRESULT reason) {
+    webViewCreating_ = false;
+    printPending_ = false;
+    ReleaseWebView();
+    ::PostMessage(hostWindow_, kUnavailable, static_cast<WPARAM>(reason), 0);
+}
+
+void WebViewHost::Navigate() {
+    if (webView_ && generation_ != 0) {
+        webView_->Navigate(Utf8ToWide(PreviewUrl(generation_, sourcePath_)).c_str());
+    }
+}
+
+bool WebViewHost::IsCurrentPage(const std::wstring& url) const {
+    const auto address = ParsePreviewUrl(url);
+    return address && address->generation == generation_ && address->filePath == sourcePath_;
+}
+
+ComPtr<ICoreWebView2WebResourceResponse> WebViewHost::Respond(const std::wstring& url) const {
+    ComPtr<IStream> content;
+    std::wstring type;
+    const auto address = ParsePreviewUrl(url);
+    if (IsCurrentPage(url)) {
+        content.Attach(::SHCreateMemStream(reinterpret_cast<const BYTE*>(html_.data()), static_cast<UINT>(html_.size())));
+        type = L"text/html; charset=utf-8";
+    } else if (address && address->generation == generation_ && !IsOnForeignServer(address->filePath, sourcePath_)) {
+        if (const wchar_t* embeddable = EmbeddableContentType(address->filePath)) {
+            type = embeddable;
+            ::SHCreateStreamOnFileEx(address->filePath.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, nullptr, &content);
+        }
+    }
+    ComPtr<ICoreWebView2WebResourceResponse> response;
+    environment_->CreateWebResourceResponse(
+        content.Get(),
+        content ? 200 : 404,
+        content ? L"OK" : L"Not Found",
+        (std::wstring(kResponseHeaders) + L"Content-Type: " + (content ? type : L"text/plain")).c_str(),
+        &response);
+    return response;
+}
+
+void WebViewHost::OnNavigationStarting(ICoreWebView2NavigationStartingEventArgs* args) {
+    const auto url = UriOf(args);
+    if (IsCurrentPage(url)) {
+        args->get_NavigationId(&navigationId_);
+        pageReady_ = false;
+        pageLoaded_ = false;
+        return;
+    }
+    // Links leave the preview, and going back would show a page that no longer
+    // matches the open tab.
+    BOOL userInitiated = FALSE;
+    args->get_IsUserInitiated(&userInitiated);
+    args->put_Cancel(TRUE);
+    FollowLink(url, userInitiated != FALSE);
+}
+
+void WebViewHost::FollowLink(const std::wstring& url, bool userInitiated) {
+    std::string target = WideToUtf8(url);
+    const bool local = target.rfind("file:", 0) == 0;  // a file dropped onto the page
+    if (const auto address = ParsePreviewUrl(url)) {
+        if (address->generation != generation_) {
+            return;
+        }
+        const auto path = target.find('/', std::wstring(kPreviewOrigin).size());
+        target = "file:///" + target.substr(path + 1);
+    } else if (url.rfind(kPreviewOrigin, 0) == 0 || url.rfind(L"view-source:", 0) == 0) {
+        return;
+    }
+    // A page may redirect by itself; only the reader opens links.
+    if (userInitiated || local) {
+        ::PostMessage(hostWindow_, kOpenLink, 0, reinterpret_cast<LPARAM>(new std::string(std::move(target))));
+    }
+}
+
+void WebViewHost::OnPageReady() {
+    webView_->ExecuteScript(kPreviewScript, nullptr);
+    if (html_.find("<pre") != std::string::npos && !HighlightScript().empty()) {
+        webView_->ExecuteScript(HighlightScript().c_str(), nullptr);
+        webView_->ExecuteScript(L"if (window.hljs) { hljs.highlightAll(); }", nullptr);
+    }
+    diagramsDrawn_ = html_.find("language-mermaid") == std::string::npos || MermaidScript().empty();
+    if (!diagramsDrawn_) {
+        webView_->ExecuteScript(MermaidScript().c_str(), nullptr);
+        webView_->ExecuteScript(kDiagramScript, nullptr);
+    }
+    PlacePage(scrollTarget_);
+    pageReady_ = true;
+}
+
+void WebViewHost::OnPageLoaded() {
+    webView_->ExecuteScript(L"nmfPreview.settle();", nullptr);
+    pageLoaded_ = true;
+    PrintIfComplete();
+}
+
+void WebViewHost::PlacePage(const ScrollTarget& target) {
+    webView_->ExecuteScript((L"nmfPreview.place(" + std::to_wstring(target.sourceLine) + L", " + std::to_wstring(target.ratio) + L");").c_str(), nullptr);
+}
+
+void WebViewHost::CaptureScrollPosition() {
+    if (!webView_ || !pageReady_) {
+        return;
+    }
+    webView_->ExecuteScript(
+        L"nmfPreview.capture();",
+        Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [this, generation = generation_](HRESULT result, LPCWSTR json) -> HRESULT {
+                if (FAILED(result) || json == nullptr || generation != generation_ || !pageReady_) {
+                    return S_OK;
+                }
+                const auto position = nlohmann::json::parse(WideToUtf8(json), nullptr, false);
+                if (position.is_object() && position["line"].is_number() && position["ratio"].is_number()) {
+                    scrollTarget_ = {std::clamp(position["ratio"].get<double>(), 0.0, 1.0), position["line"].get<double>()};
                 }
                 return S_OK;
             })
             .Get());
 }
 
-void WebViewHost::SetWebViewCreationErrorShown() {
-    if (!webViewErrorShown_) {
-        webViewErrorShown_ = true;
-        std::wstring message = L"Microsoft Edge WebView2 could not start.\n\nData folder:\n";
-        message += userDataFolder_.empty() ? L"(unknown)" : userDataFolder_;
-        message += L"\n\nCheck WebView2 Runtime installation and folder permissions.";
-        ::MessageBox(
-            hostWindow_,
-            message.c_str(),
-            L"Markdown Features",
-            MB_OK | MB_ICONERROR);
+void WebViewHost::HandleAccelerator(ICoreWebView2AcceleratorKeyPressedEventArgs* args) {
+    COREWEBVIEW2_KEY_EVENT_KIND kind{};
+    UINT key = 0;
+    INT lParam = 0;
+    if (FAILED(args->get_KeyEventKind(&kind)) || FAILED(args->get_VirtualKey(&key)) || FAILED(args->get_KeyEventLParam(&lParam))) {
+        return;
     }
+    const bool systemKey = kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP;
+    if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP) {
+        // Windows opens the menu bar when Alt is tapped, but not from a page
+        // that runs in another process.
+        if (key == VK_MENU && altAlone_) {
+            ::PostMessage(::GetAncestor(hostWindow_, GA_ROOT), WM_SYSCOMMAND, SC_KEYMENU, 0);
+        }
+        return;
+    }
+    altAlone_ = systemKey && key == VK_MENU;
+
+    const auto down = [](int modifier) { return (::GetKeyState(modifier) & 0x8000) != 0; };
+    if (key == VK_MENU || preview::BelongsToPage(key, down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU))) {
+        return;
+    }
+    args->put_Handled(TRUE);
+    COREWEBVIEW2_PHYSICAL_KEY_STATUS status{};
+    if (SUCCEEDED(args->get_PhysicalKeyStatus(&status)) && status.WasKeyDown) {
+        return;
+    }
+    // Notepad++'s message loop matches posted keys against its own shortcuts,
+    // remapped and plugin ones included. Whatever it does not know ends in the
+    // host window, which ignores it, and never in the covered editor.
+    ::PostMessage(hostWindow_, systemKey ? WM_SYSKEYDOWN : WM_KEYDOWN, key, lParam);
 }
 
 LRESULT CALLBACK WebViewHost::WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -574,21 +636,49 @@ LRESULT CALLBACK WebViewHost::WindowProc(HWND hwnd, UINT message, WPARAM wParam,
         ::SetWindowLongPtr(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
     }
     auto* self = reinterpret_cast<WebViewHost*>(::GetWindowLongPtr(hwnd, GWLP_USERDATA));
-    if (self && message == kRunCommand) {
-        if (lParam && lParam == self->previewBuffer_ && ::IsWindowVisible(hwnd) && ::IsWindowEnabled(self->commandTarget_)
-            && lParam == ::SendMessage(self->commandTarget_, npp::NPPM_GETCURRENTBUFFERID, 0, 0)) {
-            ::SendMessage(self->commandTarget_, WM_COMMAND, wParam, 0);
-        }
-        return 0;
+    if (self == nullptr) {
+        return ::DefWindowProc(hwnd, message, wParam, lParam);
     }
-    if (self != nullptr && (message == WM_SIZE || message == WM_TIMER)) {
-        if (message == WM_TIMER && wParam != 1) {
-            return ::DefWindowProc(hwnd, message, wParam, lParam);
+    switch (message) {
+        case WM_SIZE:
+            self->Resize();
+            break;
+        case WM_TIMER:
+            if (wParam == kLayoutTimer) {
+                self->Resize();
+                self->CaptureScrollPosition();
+                return 0;
+            }
+            break;
+        case WM_SETFOCUS:
+            self->TakeFocus();
+            return 0;
+        case kFocusPage:
+            if (self->controller_ && ::IsWindowVisible(hwnd) && (::GetFocus() == self->parentScintilla_ || ::GetFocus() == hwnd)) {
+                self->controller_->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+            return 0;
+        case kOpenLink: {
+            const std::unique_ptr<std::string> target(reinterpret_cast<std::string*>(lParam));
+            if (self->callbacks_.openLink) {
+                self->callbacks_.openLink(*target);
+            }
+            return 0;
         }
-        self->Resize();
-        if (message == WM_TIMER) {
-            self->CaptureScrollRatio();
-        }
+        case kRestart:
+            self->ReleaseWebView();
+            if (::IsWindowVisible(hwnd) && self->recoveredGeneration_ != self->generation_) {
+                self->recoveredGeneration_ = self->generation_;
+                self->EnsureWebView();
+            }
+            return 0;
+        case kUnavailable:
+            if (self->callbacks_.unavailable) {
+                self->callbacks_.unavailable(static_cast<HRESULT>(wParam));
+            }
+            return 0;
+        default:
+            break;
     }
     return ::DefWindowProc(hwnd, message, wParam, lParam);
 }
