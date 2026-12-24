@@ -10,6 +10,11 @@ if(NOT WIN32)
   message(FATAL_ERROR "NppMarkdownFeatures only builds on Windows.")
 endif()
 
+# Link the C++ runtime into the DLL. Notepad++ does not install it, so the
+# plugin would not load on PCs without the Visual C++ Redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)  # makes the dependencies follow suit
+
 include(FetchContent)
 include(CTest)
 
