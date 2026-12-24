@@ -1,34 +1,10 @@
 #include "rendering/MarkdownRenderer.h"
 
-#include "core/DocumentStats.h"
-#include "core/Strings.h"
-
-#include <cmark-gfm-core-extensions.h>
-#include <cmark-gfm.h>
-#include <cstdlib>
-#include <filesystem>
-#include <stdexcept>
+#include "core/MarkdownDocument.h"
+#include "core/MarkdownOutline.h"
 
 namespace nmf {
 namespace {
-
-std::string FileUriFromDirectory(const std::wstring& sourcePath) {
-    if (sourcePath.empty()) {
-        return {};
-    }
-    std::filesystem::path path(sourcePath);
-    const auto directory = path.has_parent_path() ? path.parent_path() : path;
-    auto native = directory.wstring();
-    std::replace(native.begin(), native.end(), L'\\', L'/');
-    std::string uri = WideToUtf8(native);
-    if (uri.empty()) {
-        return {};
-    }
-    if (uri.back() != '/') {
-        uri.push_back('/');
-    }
-    return "file:///" + uri;
-}
 
 // cmark emits data-sourcepos="<startline>:<startcol>-<endline>:<endcol>" with
 // 1-based lines; outline lines are 0-based, so heading.line + 1 keys the match.
@@ -78,67 +54,21 @@ std::string EscapeHtmlText(const std::string& text) {
     return escaped;
 }
 
-RenderedMarkdown MarkdownRenderer::Render(const std::string& markdownUtf8, const std::wstring& sourcePath) const {
-    cmark_gfm_core_extensions_ensure_registered();
+RenderedMarkdown MarkdownRenderer::Render(const std::string& markdownUtf8) const {
+    const MarkdownDocument document(markdownUtf8);
+    auto body = AddHeadingAnchors(document.RenderHtml(), MarkdownOutline(document));
 
-    // YAML frontmatter would render as a broken thematic break / setext mess.
-    // Blank those lines (keeping the line count identical so data-sourcepos
-    // stays aligned with the editor) and show the raw text in a collapsible
-    // block instead.
-    std::string frontmatterText;
-    std::string parseInput = markdownUtf8;
-    {
-        const auto lines = SplitLines(markdownUtf8);
-        const auto frontmatter = DetectFrontmatter(lines);
-        if (frontmatter.present) {
-            std::string blanked;
-            std::string raw;
-            for (int index = 0; index < static_cast<int>(lines.size()); ++index) {
-                const bool inFrontmatter = index <= frontmatter.endLine;
-                if (inFrontmatter && index > 0 && index < frontmatter.endLine) {
-                    raw += lines[static_cast<size_t>(index)];
-                    raw += '\n';
-                }
-                if (index > 0) {
-                    blanked += '\n';
-                }
-                if (!inFrontmatter) {
-                    blanked += lines[static_cast<size_t>(index)];
-                }
-            }
-            frontmatterText = raw;
-            parseInput = std::move(blanked);
-        }
+    // Front matter is not Markdown; show it as text in a collapsible block.
+    const auto& frontmatter = document.Frontmatter();
+    std::string text;
+    for (int line = 1; line < frontmatter.endLine; ++line) {
+        text += document.Lines()[static_cast<size_t>(line)] + '\n';
     }
-
-    const int options = CMARK_OPT_SOURCEPOS | CMARK_OPT_UNSAFE | CMARK_OPT_FOOTNOTES | CMARK_OPT_VALIDATE_UTF8;
-    cmark_parser* parser = cmark_parser_new(options);
-    if (parser == nullptr) {
-        throw std::runtime_error("Markdown parser could not be created");
+    if (!text.empty()) {
+        body = "<details class=\"nmf-frontmatter\" data-sourcepos=\"1:1-" + std::to_string(frontmatter.endLine + 1) + ":3\"><summary>Front matter</summary><pre>"
+            + EscapeHtmlText(text) + "</pre></details>\n" + body;
     }
-    for (const char* extensionName : {"table", "strikethrough", "tasklist", "autolink"}) {
-        if (cmark_syntax_extension* extension = cmark_find_syntax_extension(extensionName)) {
-            cmark_parser_attach_syntax_extension(parser, extension);
-        }
-    }
-    cmark_parser_feed(parser, parseInput.data(), parseInput.size());
-    cmark_node* document = cmark_parser_finish(parser);
-    if (document == nullptr) {
-        cmark_parser_free(parser);
-        throw std::runtime_error("Markdown rendering failed");
-    }
-    char* html = cmark_render_html(document, options, cmark_parser_get_syntax_extensions(parser));
-    std::string body(html != nullptr ? html : "");
-    std::free(html);
-    cmark_node_free(document);
-    cmark_parser_free(parser);
-
-    const auto outline = MarkdownOutline::Parse(parseInput);
-    body = AddHeadingAnchors(std::move(body), outline);
-    if (!frontmatterText.empty()) {
-        body = "<details class=\"nmf-frontmatter\"><summary>Front matter</summary><pre>" + EscapeHtmlText(frontmatterText) + "</pre></details>\n" + body;
-    }
-    return {body, BuildDocument(body, sourcePath), outline};
+    return {body, BuildDocument(body)};
 }
 
 void MarkdownRenderer::SetTheme(std::string theme) {
@@ -153,7 +83,7 @@ void MarkdownRenderer::SetCustomCss(std::string cssUtf8) {
     customCss_ = std::move(cssUtf8);
 }
 
-std::string MarkdownRenderer::BuildDocument(const std::string& bodyHtml, const std::wstring& sourcePath) const {
+std::string MarkdownRenderer::BuildDocument(const std::string& bodyHtml) const {
     static const char kBaseCss[] = R"(
 body {
   box-sizing: border-box;
@@ -211,16 +141,9 @@ details.nmf-frontmatter summary { color: #b8b8b8; }
 .hljs-meta, .hljs-symbol, .hljs-bullet { color: #7ee787; }
 )";
 
-    const auto baseUri = FileUriFromDirectory(sourcePath);
     std::string document;
     document.reserve(bodyHtml.size() + 8192);
-    document += "<!doctype html><html><head><meta charset=\"utf-8\">";
-    if (!baseUri.empty()) {
-        document += "<base href=\"";
-        document += EscapeHtmlText(baseUri);
-        document += "\">";
-    }
-    document += "<style>\n";
+    document += "<!doctype html><html><head><meta charset=\"utf-8\"><style>\n";
     if (theme_ == "dark") {
         document += ":root { color-scheme: dark; }\n";
         document += kBaseCss;

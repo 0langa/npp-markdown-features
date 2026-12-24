@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 #include <windows.h>
 
 namespace nmf::npp {
@@ -17,8 +18,6 @@ constexpr UINT NPPM_ADDTOOLBARICON_FORDARKMODE = 2125;
 constexpr UINT NPPM_DOOPEN = 2101;  // NPPMSG + 77
 constexpr UINT NPPM_GETMENUHANDLE = 2049;
 constexpr UINT NPPM_MENUCOMMAND = NPPMSG + 48;
-constexpr UINT NPPM_GETCURRENTBUFFERID = NPPMSG + 60;
-constexpr UINT NPPM_GETSHORTCUTBYCMDID = NPPMSG + 76;
 constexpr UINT NPPM_DMMSHOW = 2054;
 constexpr int IDM_FILE_NEW = 41001;
 constexpr UINT NPPM_DMMHIDE = 2055;
@@ -64,9 +63,8 @@ constexpr UINT NPPN_LANGCHANGED = 1011;
 constexpr UINT NPPN_DARKMODECHANGED = 1027;
 
 constexpr UINT SCI_GETLENGTH = 2006;
-constexpr UINT SCI_GETTEXT = 2182;
 constexpr UINT SCI_GETCODEPAGE = 2137;
-constexpr UINT SCI_SETFOCUS = 2380;
+constexpr UINT SCI_GETRANGEPOINTER = 2643;
 constexpr UINT SCI_GRABFOCUS = 2400;
 constexpr UINT SCI_GETFIRSTVISIBLELINE = 2152;
 constexpr UINT SCI_GETLINECOUNT = 2154;
@@ -92,28 +90,41 @@ constexpr UINT SCI_ENDUNDOACTION = 2079;
 constexpr UINT SCI_GETLINEENDPOSITION = 2136;
 constexpr UINT SCI_GETSELECTIONSTART = 2143;
 constexpr UINT SCI_GETSELECTIONEND = 2145;
-constexpr UINT SCI_GETLINE = 2153;
 constexpr UINT SCI_LINEFROMPOSITION = 2166;
 constexpr UINT SCI_POSITIONFROMLINE = 2167;
 constexpr UINT SCI_SETTARGETSTART = 2190;
 constexpr UINT SCI_SETTARGETEND = 2192;
 constexpr UINT SCI_REPLACETARGET = 2194;
-constexpr UINT SCI_LINELENGTH = 2350;
 constexpr UINT SCI_GETSELECTIONS = 2570;
 constexpr UINT SCI_SETSEL = 2160;
-constexpr UINT SCI_GETSELTEXT = 2161;
-constexpr UINT SCI_GETCHARAT = 2007;
-constexpr UINT SCI_SETTEXT = 2181;
+constexpr UINT SCI_SETEMPTYSELECTION = 2556;
 constexpr UINT SCI_WORDSTARTPOSITION = 2266;
 constexpr UINT SCI_WORDENDPOSITION = 2267;
 constexpr int SC_EOL_CRLF = 0;
+constexpr int SC_EOL_CR = 1;
 
-constexpr int STATUSBAR_TYPING_MODE = 5;
+constexpr int STATUSBAR_DOC_TYPE = 0;  // the only field that grows with the window
 
 struct NppData {
     HWND _nppHandle{};
     HWND _scintillaMainHandle{};
     HWND _scintillaSecondHandle{};
+};
+
+// Groups the edits made during its lifetime into one undo step.
+class UndoGroup {
+public:
+    explicit UndoGroup(HWND scintilla) : scintilla_(scintilla) {
+        ::SendMessage(scintilla_, SCI_BEGINUNDOACTION, 0, 0);
+    }
+    ~UndoGroup() {
+        ::SendMessage(scintilla_, SCI_ENDUNDOACTION, 0, 0);
+    }
+    UndoGroup(const UndoGroup&) = delete;
+    UndoGroup& operator=(const UndoGroup&) = delete;
+
+private:
+    HWND scintilla_;
 };
 
 struct ShortcutKey {
@@ -168,18 +179,32 @@ struct ToolbarIconsWithDarkMode {
     HICON hToolbarIconDarkMode{};
 };
 
+HINSTANCE PluginInstance();  // module that holds our resources and window classes
 HWND CurrentScintilla(const NppData& data);
 std::wstring CurrentFilePath(HWND nppHandle);
 std::wstring PluginConfigDirectory(HWND nppHandle);
-std::string CurrentScintillaText(HWND scintilla);
-bool CurrentScintillaIsUtf8(HWND scintilla);
 void SetStatus(HWND nppHandle, const std::wstring& text);
 void SetMenuChecked(HWND nppHandle, int commandId, bool checked);
 int ScintillaFirstVisibleLine(HWND scintilla);
 double ScintillaViewportRatio(HWND scintilla);
 void SetScintillaViewportRatio(HWND scintilla, double ratio);
 void SetScintillaFirstVisibleLine(HWND scintilla, int line);
-std::string ScintillaLineText(HWND scintilla, int line);
-void ScintillaReplaceRange(HWND scintilla, ptrdiff_t start, ptrdiff_t end, const std::string& text);
+std::string ScintillaEol(HWND scintilla);
+int ScintillaCaretLine(HWND scintilla);
+
+// Document text is UTF-8 on our side, whatever code page the editor uses for
+// it. Positions are the editor's own and count its bytes.
+std::string ScintillaText(HWND scintilla);
+std::string ScintillaText(HWND scintilla, ptrdiff_t start, ptrdiff_t end);
+std::string ScintillaSelection(HWND scintilla);
+std::string ScintillaLineText(HWND scintilla, int line);  // without the line break
+std::vector<std::string> ScintillaLines(HWND scintilla);
+// How many bytes the text takes in the document.
+ptrdiff_t ScintillaLengthOf(HWND scintilla, const std::string& textUtf8);
+// Returns the length of the new text in the document.
+ptrdiff_t ScintillaReplaceRange(HWND scintilla, ptrdiff_t start, ptrdiff_t end, const std::string& textUtf8);
+// Turns the document from `current` into `updated` as one undo step. Only the
+// lines that differ are touched, so bookmarks, folds and the caret survive.
+void ScintillaApplyLines(HWND scintilla, const std::vector<std::string>& current, const std::vector<std::string>& updated);
 
 }  // namespace nmf::npp

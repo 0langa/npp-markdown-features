@@ -17,7 +17,7 @@ public:
     using ReadFirstVisibleLineCallback = std::function<int(const ActiveDocument&)>;
     using ShowHtmlCallback = std::function<void(HWND, const std::string&, const std::wstring&, const ScrollTarget&)>;
     using HideCallback = std::function<ScrollTarget()>;
-    using SetViewportCallback = std::function<void(const ActiveDocument&, const ScrollTarget&, const MarkdownOutline&)>;
+    using SetViewportCallback = std::function<void(const ActiveDocument&, const ScrollTarget&)>;
     using StatusCallback = std::function<void(const std::wstring&)>;
 
     MarkdownViewFeature(
@@ -40,8 +40,10 @@ public:
 
     bool IsRenderedMode() const;
     const MarkdownViewSettings& Settings() const;
+    // Applies new settings without switching between source and preview.
     void UpdateSettings(MarkdownViewSettings settings);
-    const BlockScrollSyncStrategy& ScrollSync() const;
+    // Back to the source because the preview cannot be displayed.
+    void OnPreviewUnavailable();
 
 private:
     enum class RenderReason {
@@ -50,20 +52,27 @@ private:
         Refresh,
     };
 
-    void ApplyDocument(const ActiveDocument& document, RenderReason reason, std::optional<std::string> knownMarkdown = std::nullopt);
+    // Where the preview was when it was last closed. If the editor has not
+    // moved since, reopening continues exactly there.
+    struct ClosedPreview {
+        std::wstring path;
+        size_t hash{0};
+        int editorLine{-1};
+        ScrollTarget target;
+    };
+
+    void ApplyDocument(const ActiveDocument& document, RenderReason reason);
+    ScrollTarget EditorPosition(const ActiveDocument& document, size_t hash) const;
     bool IsMarkdown(const ActiveDocument& document) const;
     void ApplyRendererSettings();
 
     MarkdownViewSettings settings_{};
     bool renderedMode_{false};
-    ScrollTarget pendingRenderTarget_{};
-    bool hasPendingRenderTarget_{false};
     MarkdownRenderer renderer_{};
-    BlockScrollSyncStrategy scrollSync_{};
-    MarkdownOutline currentOutline_{};
     std::wstring lastRenderedPath_{};
     size_t lastRenderedHash_{0};
     bool hasRenderedDocument_{false};
+    ClosedPreview closed_{};
     ReadTextCallback readText_;
     ReadViewportCallback readRawViewport_;
     ReadRenderedTargetCallback readRenderedTarget_;

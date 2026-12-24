@@ -14,15 +14,14 @@
 #include "rendering/WebViewHost.h"
 #include "ui/OutlinePanel.h"
 #include "ui/SettingsDialog.h"
+#include "ui/StatusLine.h"
 #include "ui/ToolbarIcon.h"
 
 #include <algorithm>
 #include <array>
 #include <commctrl.h>
 #include <filesystem>
-#include <fstream>
 #include <memory>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -73,6 +72,7 @@ nmf::TableEditingController g_tableEditing;
 nmf::FormattingController g_formatting;
 nmf::LinkController g_links;
 nmf::ExportController g_export;
+nmf::StatusLine g_status;
 UINT_PTR g_outlineTimer = 0;
 HICON g_lightIcon = nullptr;
 HICON g_darkIcon = nullptr;
@@ -84,21 +84,11 @@ constexpr UINT_PTR kScintillaSubclassId = 0x4D46;  // 'MF'
 
 nmf::ActiveDocument ActiveDocument() {
     HWND scintilla = nmf::npp::CurrentScintilla(g_nppData);
-    return {scintilla, nmf::npp::CurrentFilePath(g_nppData._nppHandle), nmf::npp::CurrentScintillaIsUtf8(scintilla)};
+    return {scintilla, nmf::npp::CurrentFilePath(g_nppData._nppHandle)};
 }
 
 std::string ReadDocumentText(const nmf::ActiveDocument& document) {
-    auto bytes = nmf::npp::CurrentScintillaText(document.scintilla);
-    if (document.isUtf8) {
-        return bytes;
-    }
-    const int wideSize = MultiByteToWideChar(CP_ACP, 0, bytes.data(), static_cast<int>(bytes.size()), nullptr, 0);
-    if (wideSize <= 0) {
-        return bytes;
-    }
-    std::wstring wide(static_cast<size_t>(wideSize), L'\0');
-    MultiByteToWideChar(CP_ACP, 0, bytes.data(), static_cast<int>(bytes.size()), wide.data(), wideSize);
-    return nmf::WideToUtf8(wide);
+    return nmf::npp::ScintillaText(document.scintilla);
 }
 
 void UpdateToggleCheck() {
@@ -117,22 +107,9 @@ std::filesystem::path SettingsPath() {
     return std::filesystem::path(configRoot) / L"NppMarkdownFeatures" / L"settings.json";
 }
 
-std::string ReadFileUtf8ForExport(const std::wstring& path) {
-    if (path.empty()) {
-        return {};
-    }
-    std::ifstream input(std::filesystem::path(path), std::ios::binary);
-    if (!input) {
-        return {};
-    }
-    std::ostringstream buffer;
-    buffer << input.rdbuf();
-    return buffer.str();
-}
-
 void SyncExportRendererSettings() {
     g_export.Renderer().SetTheme(nmf::WideToUtf8(g_settings.markdownView.theme));
-    g_export.Renderer().SetCustomCss(ReadFileUtf8ForExport(g_settings.markdownView.customCssPath));
+    g_export.Renderer().SetCustomCss(nmf::ReadTextFile(g_settings.markdownView.customCssPath));
 }
 
 void SaveSettings() {
@@ -147,82 +124,52 @@ bool ActiveDocumentIsMarkdown(const nmf::ActiveDocument& document) {
     return g_markdownFeature != nullptr && nmf::EndsWithMarkdownExtension(document.path, g_markdownFeature->Settings().extensions);
 }
 
-void UpdateOutlineNow() {
-    if (!g_outlinePanel.IsCreated() || !g_outlinePanel.IsVisible()) {
-        return;
+std::wstring StatsText(const nmf::ActiveDocument& document, const nmf::MarkdownDocument& parsed, const nmf::MarkdownOutline& outline) {
+    const auto selection = nmf::npp::ScintillaSelection(document.scintilla);
+    const auto stats = selection.empty() ? nmf::ComputeStats(parsed) : nmf::ComputeStats(nmf::MarkdownDocument(selection));
+    std::wstring text = selection.empty() ? L"" : L"Selection: ";
+    text += std::to_wstring(stats.words) + (stats.words == 1 ? L" word · " : L" words · ") + std::to_wstring(stats.characters) + (stats.characters == 1 ? L" char" : L" chars");
+    if (stats.readingMinutes > 0) {
+        text += L" · ~" + std::to_wstring(stats.readingMinutes) + L" min";
     }
-    const auto document = ActiveDocument();
-    const bool isMarkdown = ActiveDocumentIsMarkdown(document) && document.scintilla != nullptr;
-    nmf::MarkdownOutline outline;
-    if (isMarkdown) {
-        outline = nmf::MarkdownOutline::Parse(ReadDocumentText(document));
+    const auto chain = nmf::BreadcrumbChain(outline.Headings(), nmf::npp::ScintillaCaretLine(document.scintilla));
+    for (size_t index = 0; index < chain.size(); ++index) {
+        text += (index == 0 ? L" · " : L" › ") + nmf::Utf8ToWideLossy(chain[index]);
     }
-    const auto name = document.path.empty() ? std::wstring{} : std::filesystem::path(document.path).filename().wstring();
-    g_outlinePanel.SetOutline(outline, name, isMarkdown);
+    return text;
 }
 
-bool g_statusShowsStats = false;
-
-void UpdateStatsNow() {
+// Refreshes the outline panel and the statistics from one parse.
+void UpdateDocumentInfo() {
     const auto document = ActiveDocument();
-    if (!ActiveDocumentIsMarkdown(document) || document.scintilla == nullptr) {
-        if (g_statusShowsStats) {
-            nmf::npp::SetStatus(g_nppData._nppHandle, L"");
-            g_statusShowsStats = false;
-        }
+    const bool isMarkdown = document.scintilla != nullptr && ActiveDocumentIsMarkdown(document);
+    // Live statistics are not worth a noticeable pause in very large files.
+    const bool wantsStats = isMarkdown && g_settings.statusBar.stats && ::SendMessage(document.scintilla, nmf::npp::SCI_GETLENGTH, 0, 0) <= 1024 * 1024;
+    const bool wantsOutline = g_outlinePanel.IsCreated() && g_outlinePanel.IsVisible();
+    if (!wantsStats) {
+        g_status.ClearStats();
+    }
+    if (!wantsOutline && !wantsStats) {
         return;
     }
-    const auto length = static_cast<ptrdiff_t>(::SendMessage(document.scintilla, nmf::npp::SCI_GETLENGTH, 0, 0));
-    if (length > 4 * 1024 * 1024) {
-        return;  // skip live stats for very large documents
+    const nmf::MarkdownDocument parsed(isMarkdown ? ReadDocumentText(document) : std::string{});
+    const nmf::MarkdownOutline outline(parsed);
+    if (wantsOutline) {
+        g_outlinePanel.SetOutline(outline, std::filesystem::path(document.path).filename().wstring(), isMarkdown);
     }
-
-    const auto text = ReadDocumentText(document);
-    const auto lines = nmf::SplitLines(text);
-
-    bool selection = false;
-    nmf::DocumentStatistics stats;
-    const auto selStart = static_cast<ptrdiff_t>(::SendMessage(document.scintilla, nmf::npp::SCI_GETSELECTIONSTART, 0, 0));
-    const auto selEnd = static_cast<ptrdiff_t>(::SendMessage(document.scintilla, nmf::npp::SCI_GETSELECTIONEND, 0, 0));
-    if (selEnd > selStart && static_cast<size_t>(selEnd) <= text.size()) {
-        selection = true;
-        stats = nmf::ComputeStats(nmf::SplitLines(text.substr(static_cast<size_t>(selStart), static_cast<size_t>(selEnd - selStart))));
-    } else {
-        stats = nmf::ComputeStats(lines);
+    if (wantsStats) {
+        g_status.ShowStats(StatsText(document, parsed, outline));
     }
-
-    const auto caret = static_cast<ptrdiff_t>(::SendMessage(document.scintilla, nmf::npp::SCI_GETCURRENTPOS, 0, 0));
-    const int caretLine = static_cast<int>(::SendMessage(document.scintilla, nmf::npp::SCI_LINEFROMPOSITION, caret, 0));
-    const auto outline = nmf::MarkdownOutline::Parse(text);
-    const auto chain = nmf::BreadcrumbChain(outline.Headings(), caretLine);
-
-    std::wstring status;
-    if (selection) {
-        status += L"Selection: ";
-    }
-    status += std::to_wstring(stats.words) + L" words · " + std::to_wstring(stats.characters) + L" chars";
-    if (stats.readingMinutes > 0) {
-        status += L" · ~" + std::to_wstring(stats.readingMinutes) + L" min";
-    }
-    if (!chain.empty()) {
-        status += L" · ";
-        for (size_t index = 0; index < chain.size(); ++index) {
-            if (index > 0) {
-                status += L" › ";
-            }
-            status += nmf::Utf8ToWide(chain[index]);
-        }
-    }
-    nmf::npp::SetStatus(g_nppData._nppHandle, status);
-    g_statusShowsStats = true;
 }
 
 void CALLBACK IdleTimerProc(HWND, UINT, UINT_PTR id, DWORD) {
     ::KillTimer(nullptr, id);
     if (id == g_outlineTimer) {
         g_outlineTimer = 0;
-        UpdateOutlineNow();
-        UpdateStatsNow();
+        UpdateDocumentInfo();
+        if (const UINT left = g_status.MessageTimeLeft(); left > 0) {
+            g_outlineTimer = ::SetTimer(nullptr, 0, left, IdleTimerProc);
+        }
     }
 }
 
@@ -233,18 +180,57 @@ void ScheduleIdleUpdate() {
     g_outlineTimer = ::SetTimer(nullptr, 0, 350, IdleTimerProc);
 }
 
-// Intercepts Tab/Shift+Tab ahead of Scintilla for table cell navigation.
-// Scintilla's own Tab handling goes through SCI_TAB (no SCN_CHARADDED), so a
-// notification-based approach cannot see it.
+void ShowMessage(const std::wstring& text) {
+    g_status.ShowMessage(text);
+    ScheduleIdleUpdate();
+}
+
+// Keys and commands that would reach the source while the preview hides it.
+bool IsCoveredEditorInput(UINT message, WPARAM wParam) {
+    switch (message) {
+        case WM_KEYDOWN:
+        case WM_CHAR:
+        case WM_UNICHAR:
+        case WM_IME_STARTCOMPOSITION:
+        case WM_IME_COMPOSITION:
+        case WM_IME_CHAR:
+        case WM_PASTE:
+        case WM_CUT:
+        case WM_CLEAR:
+        case WM_UNDO:
+            return true;
+        case WM_SYSKEYDOWN:
+            return wParam == VK_BACK;  // Alt+Backspace is undo
+        default:
+            return false;
+    }
+}
+
+// Runs ahead of Scintilla. Under the preview it keeps input away from the
+// source; otherwise it handles Tab in tables, which Scintilla processes as a
+// command without a notification.
 LRESULT CALLBACK ScintillaSubclassProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR) {
+    if (g_webView.IsVisibleFor(hwnd)) {
+        if (message == WM_SETFOCUS) {
+            // Notepad++ focuses the editor when switching tabs or windows.
+            g_webView.TakeFocus();
+        } else if (IsCoveredEditorInput(message, wParam)) {
+            return 0;
+        }
+        const auto result = ::DefSubclassProc(hwnd, message, wParam, lParam);
+        if (message == WM_SIZE) {
+            g_webView.Resize();
+        }
+        return result;
+    }
     if (message == WM_KEYDOWN) {
         if (wParam == VK_TAB && g_initialized && g_tableEditing.SmartTabEnabled()) {
-            const bool ctrl = (::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-            const bool alt = (::GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+            const bool ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            const bool alt = (::GetKeyState(VK_MENU) & 0x8000) != 0;
             if (!ctrl && !alt) {
                 const auto document = ActiveDocument();
                 if (document.scintilla == hwnd && ActiveDocumentIsMarkdown(document)) {
-                    const bool backward = (::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+                    const bool backward = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
                     if (g_tableEditing.NavigateCell(hwnd, !backward)) {
                         // The already-translated WM_CHAR '\t' still arrives; drop it.
                         g_swallowNextTabChar = true;
@@ -253,8 +239,10 @@ LRESULT CALLBACK ScintillaSubclassProc(HWND hwnd, UINT message, WPARAM wParam, L
                 }
             }
         }
-        if (wParam == 'V' && g_initialized && (::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0
-            && (::GetAsyncKeyState(VK_MENU) & 0x8000) == 0 && (::GetAsyncKeyState(VK_SHIFT) & 0x8000) == 0) {
+        // Up to Notepad++ 8.6 Ctrl+V reaches Scintilla; newer versions send a
+        // command instead, see CommandSubclassProc.
+        if (wParam == 'V' && g_initialized && (::GetKeyState(VK_CONTROL) & 0x8000) != 0
+            && (::GetKeyState(VK_MENU) & 0x8000) == 0 && (::GetKeyState(VK_SHIFT) & 0x8000) == 0) {
             const auto document = ActiveDocument();
             if (document.scintilla == hwnd && ActiveDocumentIsMarkdown(document) && g_links.HandlePaste(hwnd)) {
                 return 0;
@@ -301,17 +289,81 @@ void RemoveScintillaSubclass() {
 
 void ToggleRenderedView();
 
-// Both menus and accelerators can start a search while the editor is covered.
-// Reveal the source before Notepad++ calculates and scrolls to the match.
-LRESULT CALLBACK SearchSubclassProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR) {
-    if (g_initialized && ((message == WM_COMMAND && lParam == 0) || message == nmf::npp::NPPM_MENUCOMMAND)) {
-        const auto command = message == WM_COMMAND ? LOWORD(wParam) : static_cast<UINT>(lParam);
-        if (nmf::preview::NeedsSource(command) && g_markdownFeature && g_markdownFeature->IsRenderedMode()
-            && g_webView.IsVisibleFor(nmf::npp::CurrentScintilla(g_nppData))) {
+bool IsEditingCommand(UINT command) {
+    constexpr std::array editing{
+        kCheckboxIndex, kRenumberIndex, kFormatTableIndex, kInsertColumnIndex, kDeleteColumnIndex, kCycleAlignmentIndex, kBoldIndex, kItalicIndex, kStrikethroughIndex,
+        kInlineCodeIndex, kHeadingUpIndex, kHeadingDownIndex, kBlockquoteIndex, kCodeFenceIndex, kInsertLinkIndex, kInsertImageIndex, kFollowLinkIndex, kFormatDocumentIndex, kTocIndex,
+    };
+    return nmf::preview::EditsSource(command)
+        || std::any_of(editing.begin(), editing.end(), [&](int index) { return static_cast<UINT>(g_funcItems[static_cast<size_t>(index)]._cmdID) == command; });
+}
+
+// Runs ahead of Notepad++ for menu commands, toolbar buttons and shortcuts.
+// Returns true when the command is dealt with.
+bool HandleCommand(UINT command, bool shortcut) {
+    const HWND scintilla = nmf::npp::CurrentScintilla(g_nppData);
+    const HWND focus = ::GetFocus();
+    if (g_webView.IsVisibleFor(scintilla)) {
+        // Notepad++ passes cut and paste on to a focused text field, such as
+        // the outline's filter. Everything else goes to the editor.
+        const bool forTextField = (command == nmf::preview::kCut || command == nmf::preview::kPaste) && focus != nullptr && focus != scintilla && !g_webView.OwnsWindow(focus);
+        if (nmf::preview::NeedsSource(command)) {
+            ToggleRenderedView();
+        } else if (IsEditingCommand(command) && !forTextField) {
+            // From the menu the source comes back so the change is visible. A
+            // shortcut is more likely a slip while reading.
+            if (shortcut) {
+                ShowMessage(L"Markdown Features: the preview is read-only, switch to the source to edit");
+                return true;
+            }
             ToggleRenderedView();
         }
+        return false;
+    }
+    if (command == nmf::preview::kPaste && focus == scintilla) {
+        return ActiveDocumentIsMarkdown(ActiveDocument()) && g_links.HandlePaste(scintilla);
+    }
+    return false;
+}
+
+LRESULT CALLBACK CommandSubclassProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR) {
+    // HIWORD: 0 for the menu and the toolbar, 1 for shortcuts, else a control's notification.
+    if (g_initialized && message == WM_COMMAND && HIWORD(wParam) <= 1 && HandleCommand(LOWORD(wParam), HIWORD(wParam) == 1)) {
+        return 0;
+    }
+    if (g_initialized && message == nmf::npp::NPPM_MENUCOMMAND && HandleCommand(static_cast<UINT>(lParam), false)) {
+        return TRUE;
     }
     return ::DefSubclassProc(hwnd, message, wParam, lParam);
+}
+
+// Shows a line in whichever of editor and preview is visible.
+void JumpToLine(int line) {
+    const auto document = ActiveDocument();
+    if (document.scintilla == nullptr) {
+        return;
+    }
+    ::SendMessage(document.scintilla, nmf::npp::SCI_ENSUREVISIBLE, static_cast<WPARAM>(line), 0);
+    ::SendMessage(document.scintilla, nmf::npp::SCI_GOTOLINE, static_cast<WPARAM>(line), 0);
+    nmf::npp::SetScintillaFirstVisibleLine(document.scintilla, line);
+    if (g_webView.IsVisibleFor(document.scintilla)) {
+        g_webView.ScrollToSourceLine(line + 1.0);
+    } else {
+        ::SendMessage(document.scintilla, nmf::npp::SCI_GRABFOCUS, 0, 0);
+    }
+}
+
+// Back to the source when WebView2 is missing or cannot start, so the editor
+// is not left behind an empty panel.
+void OnPreviewUnavailable(HRESULT reason) {
+    g_markdownFeature->OnPreviewUnavailable();
+    UpdateToggleCheck();
+    SaveSettings();
+    wchar_t code[16]{};
+    swprintf_s(code, L"0x%08X", static_cast<unsigned>(reason));
+    const auto message = std::wstring(L"The preview needs the Microsoft Edge WebView2 Runtime, which could not start (") + code
+        + L").\n\nInstall it from https://developer.microsoft.com/microsoft-edge/webview2/ and try again.";
+    ::MessageBox(g_nppData._nppHandle, message.c_str(), kPluginName, MB_OK | MB_ICONERROR);
 }
 
 void EnsureInitialized() {
@@ -338,37 +390,29 @@ void EnsureInitialized() {
         []() {
             return g_webView.Hide();
         },
-        [](const nmf::ActiveDocument& document, const nmf::ScrollTarget& target, const nmf::MarkdownOutline& outline) {
-            const nmf::BlockScrollSyncStrategy sync;
-            const int docLine = sync.RenderedToRawLine(target, outline);
-            if (docLine >= 0) {
-                nmf::npp::SetScintillaFirstVisibleLine(document.scintilla, docLine);
-                return;
+        [](const nmf::ActiveDocument& document, const nmf::ScrollTarget& target) {
+            const int line = nmf::EditorLineForTarget(target);
+            if (line >= 0) {
+                nmf::npp::SetScintillaFirstVisibleLine(document.scintilla, line);
+            } else {
+                nmf::npp::SetScintillaViewportRatio(document.scintilla, target.ratio);
             }
-            nmf::npp::SetScintillaViewportRatio(document.scintilla, target.ratio);
         },
-        [](const std::wstring& status) {
-            nmf::npp::SetStatus(g_nppData._nppHandle, status);
-        });
+        ShowMessage);
     g_markdownFeature = markdownFeature.get();
     g_features.Add(std::move(markdownFeature));
     g_features.LoadSettings(g_settings);
 
-    g_outlinePanel.Initialize(g_nppData._nppHandle, kOutlineIndex);
-    g_outlinePanel.SetJumpCallback([](int line) {
-        const auto document = ActiveDocument();
-        if (document.scintilla == nullptr) {
-            return;
-        }
-        ::SendMessage(document.scintilla, nmf::npp::SCI_ENSUREVISIBLE, line, 0);
-        ::SendMessage(document.scintilla, nmf::npp::SCI_GOTOLINE, line, 0);
-        nmf::npp::SetScintillaFirstVisibleLine(document.scintilla, line);
-        if (g_markdownFeature != nullptr && g_markdownFeature->IsRenderedMode() && ActiveDocumentIsMarkdown(document)) {
-            g_webView.ScrollToSourceLine(static_cast<double>(line) + 1.0);
-        } else {
-            ::SendMessage(document.scintilla, nmf::npp::SCI_GRABFOCUS, 0, 0);
-        }
+    g_status.Initialize(g_nppData._nppHandle);
+    g_links.Initialize(g_nppData, JumpToLine);
+    g_webView.SetCallbacks({
+        [](const std::string& target) {
+            ShowMessage(g_links.OpenTarget(ActiveDocument().path, target));
+        },
+        OnPreviewUnavailable,
     });
+    g_outlinePanel.Initialize(g_nppData._nppHandle, kOutlineIndex);
+    g_outlinePanel.SetJumpCallback(JumpToLine);
     g_outlinePanel.SetVisibilityCallback([](bool visible) {
         g_settings.outline.visible = visible;
         nmf::npp::SetMenuChecked(g_nppData._nppHandle, g_funcItems[kOutlineIndex]._cmdID, visible);
@@ -376,8 +420,7 @@ void EnsureInitialized() {
     });
 
     EnsureScintillaSubclassed();
-    ::SetWindowSubclass(g_nppData._nppHandle, SearchSubclassProc, kScintillaSubclassId, 0);
-    g_webView.SetCommandTarget(g_nppData._nppHandle, g_funcItems[kToggleIndex]._cmdID);
+    ::SetWindowSubclass(g_nppData._nppHandle, CommandSubclassProc, kScintillaSubclassId, 0);
     g_listEditing.SetSmartEnterEnabled(g_settings.listEditing.smartEnter);
     g_tableEditing.SetSmartTabEnabled(g_settings.tableEditing.smartTab);
     g_links.SetPasteUrlEnabled(g_settings.linkTools.pasteUrlAsLink);
@@ -391,8 +434,8 @@ void EnsureInitialized() {
 
     if (g_settings.outline.visible) {
         g_outlinePanel.Show();
-        UpdateOutlineNow();
     }
+    UpdateDocumentInfo();
 }
 
 void ToggleRenderedView() {
@@ -408,7 +451,7 @@ void ToggleOutlinePanel() {
         g_outlinePanel.Hide();
     } else {
         g_outlinePanel.Show();
-        UpdateOutlineNow();
+        UpdateDocumentInfo();
     }
 }
 
@@ -441,36 +484,28 @@ void ToggleSmartTyping() {
     SaveSettings();
 }
 
-void FormatTable() {
+void RunTableCommand(bool (nmf::TableEditingController::*command)(HWND)) {
     EnsureInitialized();
     const auto document = ActiveDocument();
-    if (ActiveDocumentIsMarkdown(document)) {
-        g_tableEditing.FormatTableAtCaret(document.scintilla);
+    if (ActiveDocumentIsMarkdown(document) && !(g_tableEditing.*command)(document.scintilla)) {
+        ShowMessage(L"Markdown Features: the caret is not in a table");
     }
+}
+
+void FormatTable() {
+    RunTableCommand(&nmf::TableEditingController::FormatTableAtCaret);
 }
 
 void TableInsertColumn() {
-    EnsureInitialized();
-    const auto document = ActiveDocument();
-    if (ActiveDocumentIsMarkdown(document)) {
-        g_tableEditing.InsertColumn(document.scintilla);
-    }
+    RunTableCommand(&nmf::TableEditingController::InsertColumn);
 }
 
 void TableDeleteColumn() {
-    EnsureInitialized();
-    const auto document = ActiveDocument();
-    if (ActiveDocumentIsMarkdown(document)) {
-        g_tableEditing.DeleteColumn(document.scintilla);
-    }
+    RunTableCommand(&nmf::TableEditingController::DeleteColumn);
 }
 
 void TableCycleAlignment() {
-    EnsureInitialized();
-    const auto document = ActiveDocument();
-    if (ActiveDocumentIsMarkdown(document)) {
-        g_tableEditing.CycleColumnAlignment(document.scintilla);
-    }
+    RunTableCommand(&nmf::TableEditingController::CycleColumnAlignment);
 }
 
 void WithMarkdownDocument(void (*action)(HWND)) {
@@ -525,47 +560,8 @@ void FollowLinkCommand() {
     EnsureInitialized();
     const auto document = ActiveDocument();
     if (ActiveDocumentIsMarkdown(document)) {
-        const auto status = g_links.FollowLink(document.scintilla, g_nppData._nppHandle, document.path);
-        nmf::npp::SetStatus(g_nppData._nppHandle, status);
+        ShowMessage(g_links.FollowLink(document.scintilla, document.path));
     }
-}
-
-std::vector<std::string> ReadAllLines(HWND scintilla) {
-    std::vector<std::string> lines;
-    const int count = static_cast<int>(::SendMessage(scintilla, nmf::npp::SCI_GETLINECOUNT, 0, 0));
-    lines.reserve(static_cast<size_t>(count));
-    for (int line = 0; line < count; ++line) {
-        lines.push_back(nmf::npp::ScintillaLineText(scintilla, line));
-    }
-    return lines;
-}
-
-std::string DocumentEol(HWND scintilla) {
-    switch (::SendMessage(scintilla, nmf::npp::SCI_GETEOLMODE, 0, 0)) {
-        case 0:
-            return "\r\n";
-        case 1:
-            return "\r";
-        default:
-            return "\n";
-    }
-}
-
-void ReplaceWholeDocument(HWND scintilla, const std::vector<std::string>& lines) {
-    const auto eol = DocumentEol(scintilla);
-    std::string text;
-    for (const auto& line : lines) {
-        text += line;
-        text += eol;
-    }
-    const auto caret = static_cast<ptrdiff_t>(::SendMessage(scintilla, nmf::npp::SCI_GETCURRENTPOS, 0, 0));
-    const int caretLine = static_cast<int>(::SendMessage(scintilla, nmf::npp::SCI_LINEFROMPOSITION, caret, 0));
-    ::SendMessage(scintilla, nmf::npp::SCI_BEGINUNDOACTION, 0, 0);
-    const auto length = static_cast<ptrdiff_t>(::SendMessage(scintilla, nmf::npp::SCI_GETLENGTH, 0, 0));
-    nmf::npp::ScintillaReplaceRange(scintilla, 0, length, text);
-    ::SendMessage(scintilla, nmf::npp::SCI_ENDUNDOACTION, 0, 0);
-    const int newCount = static_cast<int>(::SendMessage(scintilla, nmf::npp::SCI_GETLINECOUNT, 0, 0));
-    ::SendMessage(scintilla, nmf::npp::SCI_GOTOLINE, std::min(caretLine, newCount - 1), 0);
 }
 
 void InsertUpdateTocCommand() {
@@ -574,17 +570,11 @@ void InsertUpdateTocCommand() {
     if (!ActiveDocumentIsMarkdown(document)) {
         return;
     }
-    const auto lines = ReadAllLines(document.scintilla);
-    const auto caret = static_cast<ptrdiff_t>(::SendMessage(document.scintilla, nmf::npp::SCI_GETCURRENTPOS, 0, 0));
-    const int caretLine = static_cast<int>(::SendMessage(document.scintilla, nmf::npp::SCI_LINEFROMPOSITION, caret, 0));
+    const auto lines = nmf::npp::ScintillaLines(document.scintilla);
     bool changed = false;
-    const auto updated = nmf::UpdateToc(lines, caretLine, changed);
-    if (changed) {
-        ReplaceWholeDocument(document.scintilla, updated);
-        nmf::npp::SetStatus(g_nppData._nppHandle, L"Markdown Features: table of contents updated");
-    } else {
-        nmf::npp::SetStatus(g_nppData._nppHandle, L"Markdown Features: table of contents already up to date");
-    }
+    const auto updated = nmf::UpdateToc(lines, nmf::npp::ScintillaCaretLine(document.scintilla), changed);
+    nmf::npp::ScintillaApplyLines(document.scintilla, lines, updated);
+    ShowMessage(changed ? L"Markdown Features: table of contents updated" : L"Markdown Features: table of contents already up to date");
 }
 
 void FormatDocumentCommand() {
@@ -593,20 +583,10 @@ void FormatDocumentCommand() {
     if (!ActiveDocumentIsMarkdown(document)) {
         return;
     }
-    const auto lines = ReadAllLines(document.scintilla);
+    const auto lines = nmf::npp::ScintillaLines(document.scintilla);
     const auto cleaned = nmf::CleanupDocumentLines(lines, nmf::CleanupOptions{});
-    // ReadAllLines yields a trailing empty entry when the file ends with an
-    // EOL; compare against the cleaned shape to detect real changes.
-    auto normalizedInput = lines;
-    while (!normalizedInput.empty() && normalizedInput.back().empty()) {
-        normalizedInput.pop_back();
-    }
-    if (cleaned == normalizedInput) {
-        nmf::npp::SetStatus(g_nppData._nppHandle, L"Markdown Features: document already clean");
-        return;
-    }
-    ReplaceWholeDocument(document.scintilla, cleaned);
-    nmf::npp::SetStatus(g_nppData._nppHandle, L"Markdown Features: document formatted");
+    nmf::npp::ScintillaApplyLines(document.scintilla, lines, cleaned);
+    ShowMessage(cleaned == lines ? L"Markdown Features: document already clean" : L"Markdown Features: document formatted");
 }
 
 void ExportHtmlCommand() {
@@ -615,8 +595,7 @@ void ExportHtmlCommand() {
     if (!ActiveDocumentIsMarkdown(document)) {
         return;
     }
-    const auto status = g_export.ExportHtml(document.scintilla, g_nppData._nppHandle, document.path, ReadDocumentText(document));
-    nmf::npp::SetStatus(g_nppData._nppHandle, status);
+    ShowMessage(g_export.ExportHtml(document.scintilla, g_nppData._nppHandle, document.path, ReadDocumentText(document)));
 }
 
 void CopyAsHtmlCommand() {
@@ -625,8 +604,7 @@ void CopyAsHtmlCommand() {
     if (!ActiveDocumentIsMarkdown(document)) {
         return;
     }
-    const auto status = g_export.CopyAsHtml(document.scintilla, document.path, ReadDocumentText(document));
-    nmf::npp::SetStatus(g_nppData._nppHandle, status);
+    ShowMessage(g_export.CopyAsHtml(document.scintilla, ReadDocumentText(document)));
 }
 
 void PrintRenderedCommand() {
@@ -642,7 +620,6 @@ void PrintRenderedCommand() {
         g_webView.SetPrintPending();
         ToggleRenderedView();
     }
-    nmf::npp::SetStatus(g_nppData._nppHandle, L"Markdown Features: print dialog opened");
 }
 
 void CheckLinksCommand() {
@@ -656,10 +633,10 @@ void CheckLinksCommand() {
         ::SendMessage(g_nppData._nppHandle, WM_COMMAND, nmf::npp::IDM_FILE_NEW, 0);
         const auto reportDocument = ActiveDocument();
         if (reportDocument.scintilla != nullptr) {
-            ::SendMessage(reportDocument.scintilla, nmf::npp::SCI_SETTEXT, 0, reinterpret_cast<LPARAM>(result.reportUtf8.c_str()));
+            nmf::npp::ScintillaApplyLines(reportDocument.scintilla, {""}, nmf::SplitLines(result.reportUtf8));
         }
     }
-    nmf::npp::SetStatus(g_nppData._nppHandle, result.status);
+    ShowMessage(result.status);
 }
 
 void OpenSettings() {
@@ -667,15 +644,17 @@ void OpenSettings() {
     if (g_markdownFeature == nullptr || g_settingsStore == nullptr) {
         return;
     }
-    auto settings = g_markdownFeature->Settings();
-    if (nmf::ShowSettingsDialog(g_nppData._nppHandle, settings, g_settingsStore->Path())) {
-        g_markdownFeature->UpdateSettings(settings);
-        g_settings.markdownView = settings;
-        SyncExportRendererSettings();
-        g_features.DispatchCommand(PluginCommand::RefreshRenderedView, ActiveDocument());
-        UpdateToggleCheck();
-        SaveSettings();
+    SaveSettings();  // the dialog starts from the current zoom and mode
+    auto settings = g_settings;
+    if (!nmf::ShowSettingsDialog(g_nppData._nppHandle, settings, g_settingsStore->Path())) {
+        return;
     }
+    g_settings = settings;
+    g_markdownFeature->UpdateSettings(settings.markdownView);
+    SyncExportRendererSettings();
+    g_features.DispatchCommand(PluginCommand::RefreshRenderedView, ActiveDocument());
+    UpdateDocumentInfo();
+    SaveSettings();
 }
 
 void SetCommand(int index, const wchar_t* name, nmf::npp::PFUNCPLUGINCMD callback, nmf::npp::ShortcutKey* shortcut = nullptr, bool checked = false) {
@@ -694,7 +673,9 @@ void RegisterCommands() {
     static nmf::npp::ShortcutKey toggleShortcut{true, false, true, 'M'};
     static nmf::npp::ShortcutKey outlineShortcut{true, false, true, 'O'};
     static nmf::npp::ShortcutKey checkboxShortcut{true, false, true, 'X'};
-    static nmf::npp::ShortcutKey formatTableShortcut{true, false, true, 'T'};
+    // Fields: Ctrl, Alt, Shift, key. Notepad++ gives its own shortcuts
+    // precedence, so none of these may collide with a built-in one.
+    static nmf::npp::ShortcutKey formatTableShortcut{true, true, true, 'T'};
     SetCommand(kToggleIndex, L"Toggle Rendered View", ToggleRenderedView, &toggleShortcut);
     SetCommand(kOutlineIndex, L"Document Outline", ToggleOutlinePanel, &outlineShortcut);
     SetCommand(kCheckboxIndex, L"Toggle Task Checkbox", ToggleTaskCheckbox, &checkboxShortcut);
@@ -705,12 +686,12 @@ void RegisterCommands() {
     SetCommand(kCycleAlignmentIndex, L"Table: Cycle Column Alignment", TableCycleAlignment);
     SetCommand(kSmartTypingIndex, L"Smart Typing (Lists, Tables)", ToggleSmartTyping, nullptr, true);
     SetCommand(kSettingsIndex, L"Settings...", OpenSettings);
-    static nmf::npp::ShortcutKey boldShortcut{true, true, false, 'B'};
-    static nmf::npp::ShortcutKey italicShortcut{true, true, false, 'I'};
-    static nmf::npp::ShortcutKey strikethroughShortcut{true, true, false, 'U'};
+    static nmf::npp::ShortcutKey boldShortcut{true, true, true, 'B'};
+    static nmf::npp::ShortcutKey italicShortcut{true, true, true, 'I'};
+    static nmf::npp::ShortcutKey strikethroughShortcut{true, true, true, 'S'};
     static nmf::npp::ShortcutKey inlineCodeShortcut{true, true, false, 'C'};
     static nmf::npp::ShortcutKey blockquoteShortcut{true, true, false, 'Q'};
-    static nmf::npp::ShortcutKey codeFenceShortcut{true, true, false, 'F'};
+    static nmf::npp::ShortcutKey codeFenceShortcut{true, true, true, 'C'};
     SetCommand(kBoldIndex, L"Bold", ToggleBold, &boldShortcut);
     SetCommand(kItalicIndex, L"Italic", ToggleItalic, &italicShortcut);
     SetCommand(kStrikethroughIndex, L"Strikethrough", ToggleStrikethrough, &strikethroughShortcut);
@@ -719,7 +700,7 @@ void RegisterCommands() {
     SetCommand(kHeadingDownIndex, L"Heading Level Down", HeadingLevelDown);
     SetCommand(kBlockquoteIndex, L"Toggle Blockquote", ToggleBlockquoteCommand, &blockquoteShortcut);
     SetCommand(kCodeFenceIndex, L"Insert Code Fence", InsertCodeFenceCommand, &codeFenceShortcut);
-    static nmf::npp::ShortcutKey insertLinkShortcut{true, true, false, 'L'};
+    static nmf::npp::ShortcutKey insertLinkShortcut{true, true, true, 'L'};
     static nmf::npp::ShortcutKey followLinkShortcut{true, true, false, 'G'};
     SetCommand(kInsertLinkIndex, L"Insert Link", InsertLinkCommand, &insertLinkShortcut);
     SetCommand(kInsertImageIndex, L"Insert Image", InsertImageCommand);
@@ -758,11 +739,10 @@ void NotifyDocumentChanged() {
     EnsureInitialized();
     g_features.NotifyDocumentChanged(ActiveDocument());
     UpdateToggleCheck();
-    UpdateOutlineNow();
-    UpdateStatsNow();
+    UpdateDocumentInfo();
 }
 
-// Rebuild the flat 18-entry plugin menu into grouped submenus. Command IDs
+// Rebuild the flat plugin menu into grouped submenus. Command IDs
 // are preserved, so shortcuts and NPPM_SETMENUITEMCHECK keep working.
 void ReorganizeMenu() {
     static bool done = false;
@@ -871,7 +851,7 @@ void NotifyFileSaved() {
 void Shutdown() {
     SaveSettings();
     RemoveScintillaSubclass();
-    ::RemoveWindowSubclass(g_nppData._nppHandle, SearchSubclassProc, kScintillaSubclassId);
+    ::RemoveWindowSubclass(g_nppData._nppHandle, CommandSubclassProc, kScintillaSubclassId);
     if (g_outlineTimer != 0) {
         ::KillTimer(nullptr, g_outlineTimer);
         g_outlineTimer = 0;

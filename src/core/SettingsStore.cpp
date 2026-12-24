@@ -25,7 +25,8 @@ nlohmann::json ToJson(const AppSettings& settings) {
     return nlohmann::json{
         {"schemaVersion", settings.schemaVersion},
         {"markdownView", {
-            {"defaultMode", Narrow(ToString(settings.markdownView.defaultMode))},
+            {"defaultMode", Narrow(ToString(settings.markdownView.startupMode))},
+            {"lastMode", Narrow(ToString(settings.markdownView.lastMode))},
             {"toggleScope", Narrow(settings.markdownView.toggleScope)},
             {"refreshMode", Narrow(settings.markdownView.refreshMode)},
             {"extensions", extensions},
@@ -45,6 +46,9 @@ nlohmann::json ToJson(const AppSettings& settings) {
         {"linkTools", {
             {"pasteUrlAsLink", settings.linkTools.pasteUrlAsLink},
         }},
+        {"statusBar", {
+            {"stats", settings.statusBar.stats},
+        }},
     };
 }
 
@@ -53,7 +57,15 @@ AppSettings FromJson(const nlohmann::json& json) {
     settings.schemaVersion = json.value("schemaVersion", 1);
 
     const auto markdown = json.value("markdownView", nlohmann::json::object());
-    settings.markdownView.defaultMode = DisplayModeFromString(Widen(markdown.value("defaultMode", "raw")));
+    const auto defaultMode = Widen(markdown.value("defaultMode", "last"));
+    if (markdown.contains("lastMode")) {
+        settings.markdownView.startupMode = StartupModeFromString(defaultMode);
+        settings.markdownView.lastMode = DisplayModeFromString(Widen(markdown.value("lastMode", "raw")));
+    } else {
+        // Up to 1.0.2 "defaultMode" was overwritten by every toggle, so it
+        // holds the last used mode.
+        settings.markdownView.lastMode = DisplayModeFromString(defaultMode);
+    }
     settings.markdownView.toggleScope = Widen(markdown.value("toggleScope", "global"));
     settings.markdownView.refreshMode = Widen(markdown.value("refreshMode", "onSave"));
 
@@ -95,6 +107,9 @@ AppSettings FromJson(const nlohmann::json& json) {
 
     const auto linkTools = json.value("linkTools", nlohmann::json::object());
     settings.linkTools.pasteUrlAsLink = linkTools.value("pasteUrlAsLink", true);
+
+    const auto statusBar = json.value("statusBar", nlohmann::json::object());
+    settings.statusBar.stats = statusBar.value("stats", true);
     return settings;
 }
 
@@ -107,10 +122,6 @@ const std::filesystem::path& SettingsStore::Path() const {
 }
 
 AppSettings SettingsStore::Load() const {
-    if (!std::filesystem::exists(settingsPath_)) {
-        return {};
-    }
-
     std::ifstream input(settingsPath_, std::ios::binary);
     if (!input) {
         return {};
@@ -126,7 +137,8 @@ AppSettings SettingsStore::Load() const {
 }
 
 void SettingsStore::Save(const AppSettings& settings) const {
-    std::filesystem::create_directories(settingsPath_.parent_path());
+    std::error_code ec;
+    std::filesystem::create_directories(settingsPath_.parent_path(), ec);
     std::ofstream output(settingsPath_, std::ios::binary | std::ios::trunc);
     output << ToJson(settings).dump(2);
     output << '\n';

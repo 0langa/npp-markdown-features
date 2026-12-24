@@ -1,7 +1,10 @@
 #include "core/ListEditing.h"
 
+#include "core/MarkdownDocument.h"
+
 #include <algorithm>
 #include <cctype>
+#include <cmark-gfm.h>
 
 namespace nmf {
 namespace {
@@ -18,13 +21,21 @@ size_t IndentLength(const std::string& line) {
     return index;
 }
 
-// Visual indent depth: tabs count as 4 columns for grouping purposes.
-size_t IndentDepth(const std::string& indent) {
-    size_t depth = 0;
-    for (const char ch : indent) {
-        depth += ch == '\t' ? 4 : 1;
+// "* * *" and "- - -" are horizontal rules, not list items.
+bool IsThematicBreak(const std::string& line) {
+    char marker = 0;
+    int count = 0;
+    for (const char ch : line) {
+        if (ch == ' ' || ch == '\t') {
+            continue;
+        }
+        if ((ch != '*' && ch != '-' && ch != '_') || (marker != 0 && ch != marker)) {
+            return false;
+        }
+        marker = ch;
+        ++count;
     }
-    return depth;
+    return count >= 3;
 }
 
 // Parses an optional task box at `index`; returns length consumed (0 if none).
@@ -47,6 +58,9 @@ size_t ParseTaskBox(const std::string& line, size_t index, bool& checked) {
 }  // namespace
 
 std::optional<ListItemInfo> ParseListItem(const std::string& line) {
+    if (IsThematicBreak(line)) {
+        return std::nullopt;
+    }
     ListItemInfo info;
     const size_t indentLength = IndentLength(line);
     info.indent = line.substr(0, indentLength);
@@ -173,7 +187,8 @@ std::string ToggleTaskCheckbox(const std::string& line) {
     if (item && !item->isQuote) {
         // Plain list item: insert an unchecked box after the marker.
         const size_t contentPos = line.size() - item->content.size();
-        return line.substr(0, contentPos) + "[ ] " + item->content;
+        const bool spaced = contentPos > 0 && (line[contentPos - 1] == ' ' || line[contentPos - 1] == '\t');
+        return line.substr(0, contentPos) + (spaced ? "[ ] " : " [ ] ") + item->content;
     }
     if (IsBlankOrSpaces(line)) {
         return line + "- [ ] ";
@@ -183,65 +198,148 @@ std::string ToggleTaskCheckbox(const std::string& line) {
     return line.substr(0, indentLength) + "- [ ] " + line.substr(indentLength);
 }
 
-std::vector<std::string> RenumberListBlock(const std::vector<std::string>& lines) {
-    std::vector<std::string> result;
-    result.reserve(lines.size());
-    // Counter stack: (indent depth, next number, width, delimiter).
-    struct Counter {
-        size_t depth;
-        int next;
-        int width;
-        char delimiter;
-    };
-    std::vector<Counter> counters;
+namespace {
 
-    for (const auto& line : lines) {
-        const auto item = ParseListItem(line);
-        if (!item || item->isQuote || !item->isOrdered) {
-            if (item && !item->isQuote && !item->isOrdered) {
-                // Unordered item: reset deeper ordered counters at or below its depth.
-                const size_t depth = IndentDepth(item->indent);
-                while (!counters.empty() && counters.back().depth >= depth) {
-                    counters.pop_back();
-                }
-            }
-            result.push_back(line);
-            continue;
+struct OrderedItem {
+    int firstLine{0};
+    int lastLine{0};
+    size_t column{0};  // where the number starts
+    size_t digits{0};
+    int number{0};
+};
+
+std::vector<OrderedItem> OrderedItems(cmark_node* list, const std::vector<std::string>& lines) {
+    std::vector<OrderedItem> items;
+    for (cmark_node* node = cmark_node_first_child(list); node != nullptr; node = cmark_node_next(node)) {
+        OrderedItem item;
+        item.firstLine = cmark_node_get_start_line(node) - 1;
+        item.lastLine = std::min(cmark_node_get_end_line(node), static_cast<int>(lines.size())) - 1;
+        item.column = static_cast<size_t>(std::max(cmark_node_get_start_column(node) - 1, 0));
+        const auto& line = lines[static_cast<size_t>(item.firstLine)];
+        while (item.column + item.digits < line.size() && std::isdigit(static_cast<unsigned char>(line[item.column + item.digits])) != 0) {
+            ++item.digits;
         }
-        const size_t depth = IndentDepth(item->indent);
-        while (!counters.empty() && counters.back().depth > depth) {
-            counters.pop_back();
+        if (item.digits == 0 || item.digits > 9) {
+            return {};
         }
-        int number;
-        if (!counters.empty() && counters.back().depth == depth) {
-            number = counters.back().next;
-            counters.back().next = number + 1;
-        } else {
-            number = item->orderedNumber;  // first item of this depth keeps its start
-            counters.push_back({depth, number + 1, item->orderedWidth, item->orderedDelimiter});
-        }
-        std::string numberText = std::to_string(number);
-        const int width = counters.empty() ? item->orderedWidth : counters.back().width;
-        while (static_cast<int>(numberText.size()) < width) {
-            numberText.insert(numberText.begin(), '0');
-        }
-        // Rebuild the line with the new number, keeping everything else.
-        std::string rebuilt = item->indent + numberText + item->orderedDelimiter + " ";
-        if (item->isTask) {
-            rebuilt += item->taskChecked ? "[x] " : "[ ] ";
-        }
-        rebuilt += item->content;
-        result.push_back(std::move(rebuilt));
+        item.number = std::stoi(line.substr(item.column, item.digits));
+        items.push_back(item);
     }
-    return result;
+    return items;
 }
 
-bool IsListBlockLine(const std::string& line) {
-    if (ParseListItem(line)) {
-        return true;
+// Screen column of a character, with tab stops every four columns.
+size_t ColumnOf(const std::string& line, size_t index) {
+    size_t column = 0;
+    for (size_t position = 0; position < index; ++position) {
+        column += line[position] == '\t' ? 4 - column % 4 : 1;
     }
-    // Indented continuation of a list item.
-    return !line.empty() && (line[0] == ' ' || line[0] == '\t') && !IsBlankOrSpaces(line);
+    return column;
+}
+
+// Moves an item's content after its number changed width. Lazily wrapped text
+// that is not indented under the item stays where it is. Content indented with
+// tabs only has to move when the tabs no longer reach far enough.
+void ShiftContent(std::vector<std::string>& lines, const OrderedItem& item, size_t newDigits) {
+    struct Indent {
+        std::string& line;
+        size_t end;
+        size_t width;
+    };
+    std::vector<Indent> indents;
+    bool tabsSuffice = true;
+    const std::string prefix = lines[static_cast<size_t>(item.firstLine)].substr(0, item.column);
+    for (int index = item.firstLine + 1; index <= item.lastLine; ++index) {
+        auto& line = lines[static_cast<size_t>(index)];
+        const auto leading = line.substr(0, std::min(item.column, line.size()));
+        if (leading != prefix && leading.find_first_not_of(' ') != std::string::npos) {
+            continue;
+        }
+        const auto end = line.find_first_not_of(" \t", item.column);
+        if (end == std::string::npos) {
+            continue;
+        }
+        const size_t width = ColumnOf(line, end) - ColumnOf(line, item.column);
+        if (width < item.digits + 2) {
+            continue;
+        }
+        indents.push_back({line, end, width});
+        tabsSuffice = tabsSuffice && line.find('\t', item.column) < end && width >= newDigits + 2;
+    }
+    if (tabsSuffice) {
+        return;
+    }
+    for (const auto& indent : indents) {
+        indent.line.replace(item.column, indent.end - item.column, indent.width + newDigits - item.digits, ' ');
+    }
+}
+
+// True for lists that repeat one number, not counting the item being typed.
+bool RepeatsOneNumber(const std::vector<OrderedItem>& items, int editedLine) {
+    std::vector<int> numbers;
+    for (const auto& item : items) {
+        if (item.firstLine != editedLine) {
+            numbers.push_back(item.number);
+        }
+    }
+    return numbers.size() >= 2 && numbers[0] == numbers[1];
+}
+
+void RenumberList(cmark_node* list, std::vector<std::string>& lines, const std::vector<std::string>& original, bool keepRepeated, int editedLine) {
+    const auto items = OrderedItems(list, original);
+    if (items.size() < 2) {
+        return;
+    }
+    const bool constant = keepRepeated && RepeatsOneNumber(items, editedLine);
+    for (size_t index = 1; index < items.size(); ++index) {
+        const auto& item = items[index];
+        auto number = std::to_string(items[0].number + (constant ? 0 : static_cast<int>(index)));
+        if (number.size() < items[0].digits) {
+            number.insert(0, items[0].digits - number.size(), '0');
+        }
+        auto& line = lines[static_cast<size_t>(item.firstLine)];
+        if (line.compare(item.column, item.digits, number) == 0 && number.size() == item.digits) {
+            continue;
+        }
+        line.replace(item.column, item.digits, number);
+        if (number.size() != item.digits) {
+            ShiftContent(lines, item, number.size());
+        }
+    }
+}
+
+// The outermost list whose lines include `line`.
+cmark_node* ListAround(cmark_node* parent, int line) {
+    for (cmark_node* node = cmark_node_first_child(parent); node != nullptr; node = cmark_node_next(node)) {
+        if (line < cmark_node_get_start_line(node) - 1 || line > cmark_node_get_end_line(node) - 1) {
+            continue;
+        }
+        return cmark_node_get_type(node) == CMARK_NODE_LIST ? node : ListAround(node, line);
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+std::vector<std::string> RenumberListAt(const std::vector<std::string>& documentLines, int line, RepeatedNumbers repeated) {
+    const MarkdownDocument document(documentLines);
+    auto lines = documentLines;
+    cmark_node* outermost = ListAround(document.Root(), line);
+    if (outermost == nullptr) {
+        return lines;
+    }
+    // Inner lists first: positions come from the original text, and an outer
+    // item only ever shifts what is already finished inside it.
+    cmark_iter* iter = cmark_iter_new(outermost);
+    cmark_event_type event;
+    while ((event = cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
+        cmark_node* node = cmark_iter_get_node(iter);
+        if (event == CMARK_EVENT_EXIT && cmark_node_get_type(node) == CMARK_NODE_LIST && cmark_node_get_list_type(node) == CMARK_ORDERED_LIST) {
+            RenumberList(node, lines, documentLines, repeated == RepeatedNumbers::Keep, line);
+        }
+    }
+    cmark_iter_free(iter);
+    return lines;
 }
 
 }  // namespace nmf

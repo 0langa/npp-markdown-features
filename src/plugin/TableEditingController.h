@@ -22,10 +22,11 @@ public:
     // inside a pipe table and the key was consumed.
     bool NavigateCell(HWND scintilla, bool forward);
 
-    void FormatTableAtCaret(HWND scintilla);
-    void InsertColumn(HWND scintilla);
-    void DeleteColumn(HWND scintilla);
-    void CycleColumnAlignment(HWND scintilla);
+    // These return false when the caret is not in a table.
+    bool FormatTableAtCaret(HWND scintilla);
+    bool InsertColumn(HWND scintilla);
+    bool DeleteColumn(HWND scintilla);
+    bool CycleColumnAlignment(HWND scintilla);
 
 private:
     struct TableContext {
@@ -34,7 +35,6 @@ private:
         bool hasDelimiter{false};
         std::vector<std::string> lines;
         MarkdownTable table;
-        int caretLine{0};
         size_t cellIndex{0};
         int bodyRowIndex{-1};  // -1 = header (or delimiter) line
     };

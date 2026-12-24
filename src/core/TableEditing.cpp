@@ -46,17 +46,6 @@ bool IsDelimiterCell(const std::string& cell) {
     return dashes >= 1 && index == trimmed.size();
 }
 
-bool IsDelimiterRow(const std::string& line) {
-    if (!IsTableLine(line)) {
-        return false;
-    }
-    const auto cells = SplitTableRow(line);
-    if (cells.empty()) {
-        return false;
-    }
-    return std::all_of(cells.begin(), cells.end(), [](const std::string& cell) { return IsDelimiterCell(cell); });
-}
-
 TableAlignment AlignmentFromDelimiter(const std::string& cell) {
     const auto trimmed = TrimSpaces(cell);
     const bool left = !trimmed.empty() && trimmed.front() == ':';
@@ -129,23 +118,15 @@ bool IsTableLine(const std::string& line) {
     return false;
 }
 
-std::optional<TableSpan> FindTableBlock(const std::vector<std::string>& lines, int caretLine) {
-    if (caretLine < 0 || caretLine >= static_cast<int>(lines.size()) || !IsTableLine(lines[static_cast<size_t>(caretLine)])) {
-        return std::nullopt;
+bool IsTableDelimiterRow(const std::string& line) {
+    if (!IsTableLine(line)) {
+        return false;
     }
-    int first = caretLine;
-    while (first > 0 && IsTableLine(lines[static_cast<size_t>(first - 1)])) {
-        --first;
+    const auto cells = SplitTableRow(line);
+    if (cells.empty()) {
+        return false;
     }
-    int last = caretLine;
-    while (last + 1 < static_cast<int>(lines.size()) && IsTableLine(lines[static_cast<size_t>(last + 1)])) {
-        ++last;
-    }
-    TableSpan span{first, last, false};
-    if (last > first && IsDelimiterRow(lines[static_cast<size_t>(first + 1)])) {
-        span.hasDelimiter = true;
-    }
-    return span;
+    return std::all_of(cells.begin(), cells.end(), [](const std::string& cell) { return IsDelimiterCell(cell); });
 }
 
 std::vector<std::string> SplitTableRow(const std::string& line) {
@@ -180,7 +161,7 @@ std::vector<std::string> SplitTableRow(const std::string& line) {
 }
 
 std::optional<MarkdownTable> ParseTable(const std::vector<std::string>& tableLines) {
-    if (tableLines.size() < 2 || !IsDelimiterRow(tableLines[1])) {
+    if (tableLines.size() < 2 || !IsTableDelimiterRow(tableLines[1])) {
         return std::nullopt;
     }
     MarkdownTable table;
@@ -194,7 +175,10 @@ std::optional<MarkdownTable> ParseTable(const std::vector<std::string>& tableLin
     table.alignments.resize(columns, TableAlignment::None);
     for (size_t index = 2; index < tableLines.size(); ++index) {
         auto cells = SplitTableRow(tableLines[index]);
-        cells.resize(columns);
+        while (cells.size() > columns && cells.back().empty()) {
+            cells.pop_back();
+        }
+        cells.resize(std::max(cells.size(), columns));
         table.rows.push_back(std::move(cells));
     }
     return table;
@@ -203,15 +187,17 @@ std::optional<MarkdownTable> ParseTable(const std::vector<std::string>& tableLin
 std::vector<std::string> FormatTable(const MarkdownTable& table) {
     const size_t columns = std::max<size_t>(table.header.size(), 1);
     std::vector<size_t> widths(columns, 3);
-    for (size_t column = 0; column < columns; ++column) {
-        if (column < table.header.size()) {
-            widths[column] = std::max(widths[column], Utf8CodepointCount(table.header[column]));
+    const auto measure = [&](const std::vector<std::string>& cells) {
+        if (cells.size() > widths.size()) {
+            widths.resize(cells.size(), 1);
         }
-        for (const auto& row : table.rows) {
-            if (column < row.size()) {
-                widths[column] = std::max(widths[column], Utf8CodepointCount(row[column]));
-            }
+        for (size_t column = 0; column < cells.size(); ++column) {
+            widths[column] = std::max(widths[column], Utf8CodepointCount(cells[column]));
         }
+    };
+    measure(table.header);
+    for (const auto& row : table.rows) {
+        measure(row);
     }
 
     const auto alignmentAt = [&](size_t column) {
@@ -219,7 +205,7 @@ std::vector<std::string> FormatTable(const MarkdownTable& table) {
     };
     const auto renderRow = [&](const std::vector<std::string>& cells) {
         std::string line = table.indent + "|";
-        for (size_t column = 0; column < columns; ++column) {
+        for (size_t column = 0; column < std::max(columns, cells.size()); ++column) {
             const std::string content = column < cells.size() ? cells[column] : std::string{};
             line += " " + PadCell(content, widths[column], alignmentAt(column)) + " |";
         }
@@ -246,7 +232,7 @@ void InsertTableColumn(MarkdownTable& table, size_t afterIndex) {
     table.alignments.resize(columns, TableAlignment::None);
     table.alignments.insert(table.alignments.begin() + static_cast<ptrdiff_t>(position), TableAlignment::None);
     for (auto& row : table.rows) {
-        row.resize(columns);
+        row.resize(std::max(row.size(), columns));
         row.insert(row.begin() + static_cast<ptrdiff_t>(position), "");
     }
 }

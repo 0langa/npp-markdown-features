@@ -40,7 +40,8 @@ private:
     bool EnsureCreated();
     void RegisterWithDockingManager();
     void Layout();
-    void RebuildTree();
+    void RebuildTree(bool keepPosition);
+    int HeadingIndexOf(HTREEITEM item) const;  // -1 for the info lines
     void JumpToTreeItem(HTREEITEM item);
     void OnFilterChanged();
     LRESULT HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);

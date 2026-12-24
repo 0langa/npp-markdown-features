@@ -11,15 +11,6 @@
 namespace nmf {
 namespace {
 
-std::string SelectionOrAll(HWND scintilla, const std::string& fullText) {
-    const auto start = static_cast<ptrdiff_t>(::SendMessage(scintilla, npp::SCI_GETSELECTIONSTART, 0, 0));
-    const auto end = static_cast<ptrdiff_t>(::SendMessage(scintilla, npp::SCI_GETSELECTIONEND, 0, 0));
-    if (start >= end || start < 0 || static_cast<size_t>(end) > fullText.size()) {
-        return fullText;
-    }
-    return fullText.substr(static_cast<size_t>(start), static_cast<size_t>(end - start));
-}
-
 bool SetClipboardPayloads(HWND owner, const std::string& cfHtmlPayload, const std::wstring& plainText) {
     if (!::OpenClipboard(owner)) {
         return false;
@@ -99,29 +90,31 @@ std::wstring ExportController::ExportHtml(HWND scintilla, HWND npp, const std::w
     }
 
     try {
-        const auto rendered = renderer_.Render(markdownUtf8, documentPath);
-        const auto html = RemoveSourcepos(rendered.documentHtml);
-        std::ofstream output(fileBuffer, std::ios::binary | std::ios::trunc);
-        if (!output) {
-            return L"Markdown Features: could not write file";
-        }
+        const auto rendered = renderer_.Render(markdownUtf8);
+        const auto html = RebaseRelativeUrls(RemoveSourcepos(rendered.documentHtml), std::filesystem::path(documentPath).parent_path(), std::filesystem::path(fileBuffer).parent_path());
+        std::ofstream output(std::filesystem::path(fileBuffer), std::ios::binary | std::ios::trunc);
         output << html;
+        output.close();
+        if (!output) {
+            return std::wstring(L"Markdown Features: could not write ") + fileBuffer;
+        }
         return std::wstring(L"Markdown Features: exported ") + fileBuffer;
     } catch (...) {
         return L"Markdown Features: export failed";
     }
 }
 
-std::wstring ExportController::CopyAsHtml(HWND scintilla, const std::wstring& documentPath, const std::string& markdownUtf8) {
+std::wstring ExportController::CopyAsHtml(HWND scintilla, const std::string& markdownUtf8) {
     if (scintilla == nullptr) {
         return L"Markdown Features: no editor";
     }
     try {
-        const auto source = SelectionOrAll(scintilla, markdownUtf8);
-        const auto rendered = renderer_.Render(source, documentPath);
+        const auto selection = npp::ScintillaSelection(scintilla);
+        const auto& source = selection.empty() ? markdownUtf8 : selection;
+        const auto rendered = renderer_.Render(source);
         const auto fragment = RemoveSourcepos(rendered.bodyHtml);
         const auto payload = BuildClipboardHtml(fragment);
-        if (!SetClipboardPayloads(scintilla, payload, Utf8ToWide(fragment))) {
+        if (!SetClipboardPayloads(scintilla, payload, Utf8ToWideLossy(fragment))) {
             return L"Markdown Features: clipboard unavailable";
         }
         return L"Markdown Features: HTML copied to clipboard";
