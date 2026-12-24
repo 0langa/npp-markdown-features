@@ -70,7 +70,11 @@ add_library(nmf_core
   src/core/HtmlExport.cpp
   src/core/InlineFormatting.cpp
   src/core/LinkTools.cpp
+  src/core/LineDiff.cpp
   src/core/ListEditing.cpp
+  src/core/MarkdownDocument.cpp
+  src/core/PreviewUrl.cpp
+  src/core/Slug.cpp
   src/core/TableEditing.cpp
   src/core/TocGenerator.cpp
   src/core/MarkdownOutline.cpp
@@ -105,9 +109,9 @@ add_library(NppMarkdownFeatures SHARED
   src/plugin/NppApi.cpp
   src/plugin/TableEditingController.cpp
   src/rendering/WebViewHost.cpp
-  src/ui/AboutDialog.cpp
   src/ui/OutlinePanel.cpp
   src/ui/SettingsDialog.cpp
+  src/ui/StatusLine.cpp
   src/ui/ToolbarIcon.cpp
 )
 set_target_properties(NppMarkdownFeatures PROPERTIES

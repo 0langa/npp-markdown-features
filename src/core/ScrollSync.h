@@ -1,34 +1,18 @@
 #pragma once
 
-#include "core/MarkdownOutline.h"
-
-#include <optional>
-#include <string>
-
 namespace nmf {
 
-// sourceLine is a 1-based, fractional Markdown source line matching cmark's
-// data-sourcepos convention; values below 1 mean "unknown, use fallbacks".
+// A reading position shared by editor and preview. sourceLine is a 1-based,
+// fractional source line matching cmark's data-sourcepos convention; values
+// below 1 mean "unknown, use the ratio".
 struct ScrollTarget {
     double ratio{0.0};
-    std::string anchorId;
     double sourceLine{-1.0};
 };
 
-class ScrollSyncStrategy {
-public:
-    virtual ~ScrollSyncStrategy() = default;
-    virtual ScrollTarget RawToRendered(const MarkdownOutline& outline, int firstVisibleDocLine, double ratio) const = 0;
-    virtual int RenderedToRawLine(const ScrollTarget& captured, const MarkdownOutline& outline) const = 0;
-};
+ScrollTarget TargetForEditorLine(int firstVisibleLine, double ratio);
 
-// Block-level sync: primary channel is the fractional source line resolved
-// against data-sourcepos blocks in the rendered DOM; heading anchor and
-// viewport ratio remain as ordered fallbacks.
-class BlockScrollSyncStrategy final : public ScrollSyncStrategy {
-public:
-    ScrollTarget RawToRendered(const MarkdownOutline& outline, int firstVisibleDocLine, double ratio) const override;
-    int RenderedToRawLine(const ScrollTarget& captured, const MarkdownOutline& outline) const override;
-};
+// 0-based editor line for a position, or -1 when only the ratio is known.
+int EditorLineForTarget(const ScrollTarget& target);
 
 }  // namespace nmf

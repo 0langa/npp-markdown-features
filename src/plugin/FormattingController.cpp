@@ -9,19 +9,6 @@
 namespace nmf {
 namespace {
 
-class UndoGroup {
-public:
-    explicit UndoGroup(HWND scintilla) : scintilla_(scintilla) {
-        ::SendMessage(scintilla_, npp::SCI_BEGINUNDOACTION, 0, 0);
-    }
-    ~UndoGroup() {
-        ::SendMessage(scintilla_, npp::SCI_ENDUNDOACTION, 0, 0);
-    }
-
-private:
-    HWND scintilla_;
-};
-
 ptrdiff_t Position(HWND scintilla, UINT message, WPARAM wParam = 0, LPARAM lParam = 0) {
     return static_cast<ptrdiff_t>(::SendMessage(scintilla, message, wParam, lParam));
 }
@@ -32,29 +19,6 @@ ptrdiff_t LineStart(HWND scintilla, int line) {
 
 ptrdiff_t LineEnd(HWND scintilla, int line) {
     return Position(scintilla, npp::SCI_GETLINEENDPOSITION, static_cast<WPARAM>(line));
-}
-
-std::string TextAt(HWND scintilla, ptrdiff_t start, ptrdiff_t end) {
-    std::string text;
-    for (ptrdiff_t index = start; index < end; ++index) {
-        const auto ch = static_cast<char>(::SendMessage(scintilla, npp::SCI_GETCHARAT, static_cast<WPARAM>(index), 0));
-        if (ch == '\0') {
-            break;
-        }
-        text.push_back(ch);
-    }
-    return text;
-}
-
-std::string EolText(HWND scintilla) {
-    switch (::SendMessage(scintilla, npp::SCI_GETEOLMODE, 0, 0)) {
-        case 0:
-            return "\r\n";
-        case 1:
-            return "\r";
-        default:
-            return "\n";
-    }
 }
 
 struct LineSpan {
@@ -80,7 +44,7 @@ LineSpan SelectedLines(HWND scintilla) {
 }
 
 void ReplaceLines(HWND scintilla, const LineSpan& span, const std::vector<std::string>& replacement) {
-    const auto eol = EolText(scintilla);
+    const auto eol = npp::ScintillaEol(scintilla);
     std::string joined;
     for (size_t index = 0; index < replacement.size(); ++index) {
         if (index > 0) {
@@ -111,19 +75,19 @@ void FormattingController::ToggleInlineMarker(HWND scintilla, const std::string&
 
     const auto markerLength = static_cast<ptrdiff_t>(marker.size());
     const auto contextLength = markerLength + 1;
-    const auto before = TextAt(scintilla, std::max<ptrdiff_t>(0, start - contextLength), start);
-    const auto after = TextAt(scintilla, end, end + contextLength);
-    const auto selected = TextAt(scintilla, start, end);
+    const auto before = npp::ScintillaText(scintilla, std::max<ptrdiff_t>(0, start - contextLength), start);
+    const auto after = npp::ScintillaText(scintilla, end, end + contextLength);
+    const auto selected = npp::ScintillaText(scintilla, start, end);
 
-    UndoGroup undo(scintilla);
+    npp::UndoGroup undo(scintilla);
     // Selection that already includes the markers ("**text**" selected).
-    if (static_cast<size_t>(end - start) > 2 * marker.size()
+    if (selected.size() > 2 * marker.size()
         && selected.compare(0, marker.size(), marker) == 0
         && selected.compare(selected.size() - marker.size(), marker.size(), marker) == 0
         && !ShouldUnwrapMarker(before, after, marker)) {
         const auto inner = selected.substr(marker.size(), selected.size() - 2 * marker.size());
-        npp::ScintillaReplaceRange(scintilla, start, end, inner);
-        ::SendMessage(scintilla, npp::SCI_SETSEL, static_cast<WPARAM>(start), static_cast<LPARAM>(start + static_cast<ptrdiff_t>(inner.size())));
+        const auto length = npp::ScintillaReplaceRange(scintilla, start, end, inner);
+        ::SendMessage(scintilla, npp::SCI_SETSEL, static_cast<WPARAM>(start), static_cast<LPARAM>(start + length));
         return;
     }
     if (ShouldUnwrapMarker(before, after, marker)) {
@@ -151,7 +115,7 @@ void FormattingController::ChangeHeading(HWND scintilla, int delta) {
     if (replacement == span.lines) {
         return;
     }
-    UndoGroup undo(scintilla);
+    npp::UndoGroup undo(scintilla);
     ReplaceLines(scintilla, span, replacement);
     ::SendMessage(scintilla, npp::SCI_GOTOPOS, static_cast<WPARAM>(LineEnd(scintilla, span.first)), 0);
 }
@@ -165,7 +129,7 @@ void FormattingController::ToggleBlockquote(HWND scintilla) {
     if (replacement == span.lines) {
         return;
     }
-    UndoGroup undo(scintilla);
+    npp::UndoGroup undo(scintilla);
     ReplaceLines(scintilla, span, replacement);
     ::SendMessage(scintilla, npp::SCI_GOTOPOS, static_cast<WPARAM>(LineEnd(scintilla, span.last)), 0);
 }
@@ -174,12 +138,12 @@ void FormattingController::InsertCodeFence(HWND scintilla) {
     if (scintilla == nullptr) {
         return;
     }
-    const auto eol = EolText(scintilla);
+    const auto eol = npp::ScintillaEol(scintilla);
     const auto span = SelectedLines(scintilla);
     const auto selectionStart = Position(scintilla, npp::SCI_GETSELECTIONSTART);
     const auto selectionEnd = Position(scintilla, npp::SCI_GETSELECTIONEND);
 
-    UndoGroup undo(scintilla);
+    npp::UndoGroup undo(scintilla);
     if (selectionStart == selectionEnd) {
         // Empty fence block at the caret line.
         const auto lineStart = LineStart(scintilla, span.first);

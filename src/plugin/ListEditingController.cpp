@@ -1,6 +1,7 @@
 #include "plugin/ListEditingController.h"
 
 #include "core/ListEditing.h"
+#include "core/MarkdownDocument.h"
 #include "plugin/NppApi.h"
 
 #include <string>
@@ -9,29 +10,12 @@
 namespace nmf {
 namespace {
 
-class UndoGroup {
-public:
-    explicit UndoGroup(HWND scintilla) : scintilla_(scintilla) {
-        ::SendMessage(scintilla_, npp::SCI_BEGINUNDOACTION, 0, 0);
-    }
-    ~UndoGroup() {
-        ::SendMessage(scintilla_, npp::SCI_ENDUNDOACTION, 0, 0);
-    }
-
-private:
-    HWND scintilla_;
-};
-
 ptrdiff_t LineStart(HWND scintilla, int line) {
     return static_cast<ptrdiff_t>(::SendMessage(scintilla, npp::SCI_POSITIONFROMLINE, line, 0));
 }
 
 ptrdiff_t LineEnd(HWND scintilla, int line) {
     return static_cast<ptrdiff_t>(::SendMessage(scintilla, npp::SCI_GETLINEENDPOSITION, line, 0));
-}
-
-int LineCount(HWND scintilla) {
-    return static_cast<int>(::SendMessage(scintilla, npp::SCI_GETLINECOUNT, 0, 0));
 }
 
 size_t LeadingWhitespaceLength(const std::string& text) {
@@ -75,11 +59,11 @@ void ListEditingController::OnCharAdded(HWND scintilla, int ch) {
     }
     const auto previousLine = npp::ScintillaLineText(scintilla, line - 1);
     const auto continuation = ContinuationForLine(previousLine);
-    if (!continuation) {
+    if (!continuation || BlockMap(MarkdownDocument(npp::ScintillaLines(scintilla))).IsCode(line - 1)) {
         return;
     }
 
-    UndoGroup undo(scintilla);
+    npp::UndoGroup undo(scintilla);
     if (continuation->terminate) {
         // Empty item: remove the marker line (including its EOL); the caret
         // ends up on the now-empty line where the item used to be.
@@ -101,7 +85,11 @@ void ListEditingController::OnCharAdded(HWND scintilla, int ch) {
     // Keep the numbers below an ordered continuation consistent.
     const auto inserted = ParseListItem(continuation->prefix);
     if (inserted && inserted->isOrdered) {
-        RenumberBlockAroundLine(scintilla, line);
+        const auto lines = npp::ScintillaLines(scintilla);
+        npp::ScintillaApplyLines(scintilla, lines, RenumberListAt(lines, line, RepeatedNumbers::Keep));
+        const auto item = ParseListItem(npp::ScintillaLineText(scintilla, line));
+        const auto prefix = item ? npp::ScintillaLineText(scintilla, line).size() - item->content.size() : continuation->prefix.size();
+        ::SendMessage(scintilla, npp::SCI_GOTOPOS, static_cast<WPARAM>(LineStart(scintilla, line) + static_cast<ptrdiff_t>(prefix)), 0);
     }
 }
 
@@ -115,7 +103,7 @@ void ListEditingController::ToggleCheckbox(HWND scintilla) {
     const int lastLine = static_cast<int>(::SendMessage(scintilla, npp::SCI_LINEFROMPOSITION, selectionEnd, 0));
     const bool multiLine = lastLine > firstLine;
 
-    UndoGroup undo(scintilla);
+    npp::UndoGroup undo(scintilla);
     for (int line = firstLine; line <= lastLine; ++line) {
         const auto text = npp::ScintillaLineText(scintilla, line);
         if (multiLine && text.find_first_not_of(" \t") == std::string::npos) {
@@ -135,41 +123,8 @@ void ListEditingController::RenumberAtCaret(HWND scintilla) {
     if (scintilla == nullptr) {
         return;
     }
-    const auto position = static_cast<ptrdiff_t>(::SendMessage(scintilla, npp::SCI_GETCURRENTPOS, 0, 0));
-    const int line = static_cast<int>(::SendMessage(scintilla, npp::SCI_LINEFROMPOSITION, position, 0));
-    UndoGroup undo(scintilla);
-    RenumberBlockAroundLine(scintilla, line);
-}
-
-void ListEditingController::RenumberBlockAroundLine(HWND scintilla, int line) {
-    const int lineCount = LineCount(scintilla);
-    if (line < 0 || line >= lineCount) {
-        return;
-    }
-    if (!IsListBlockLine(npp::ScintillaLineText(scintilla, line))) {
-        return;
-    }
-    int first = line;
-    while (first > 0 && IsListBlockLine(npp::ScintillaLineText(scintilla, first - 1))) {
-        --first;
-    }
-    int last = line;
-    while (last + 1 < lineCount && IsListBlockLine(npp::ScintillaLineText(scintilla, last + 1))) {
-        ++last;
-    }
-
-    std::vector<std::string> block;
-    block.reserve(static_cast<size_t>(last - first + 1));
-    for (int index = first; index <= last; ++index) {
-        block.push_back(npp::ScintillaLineText(scintilla, index));
-    }
-    const auto renumbered = RenumberListBlock(block);
-    for (int index = first; index <= last; ++index) {
-        const auto& updated = renumbered[static_cast<size_t>(index - first)];
-        if (updated != block[static_cast<size_t>(index - first)]) {
-            npp::ScintillaReplaceRange(scintilla, LineStart(scintilla, index), LineEnd(scintilla, index), updated);
-        }
-    }
+    const auto lines = npp::ScintillaLines(scintilla);
+    npp::ScintillaApplyLines(scintilla, lines, RenumberListAt(lines, npp::ScintillaCaretLine(scintilla), RepeatedNumbers::Count));
 }
 
 }  // namespace nmf

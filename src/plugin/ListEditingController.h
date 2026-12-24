@@ -18,12 +18,10 @@ public:
     // Toggle/add task checkboxes on all lines covered by the selection.
     void ToggleCheckbox(HWND scintilla);
 
-    // Renumber the contiguous list block around the caret.
+    // Renumber the list around the caret.
     void RenumberAtCaret(HWND scintilla);
 
 private:
-    void RenumberBlockAroundLine(HWND scintilla, int line);
-
     bool smartEnterEnabled_{true};
 };
 

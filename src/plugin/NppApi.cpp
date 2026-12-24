@@ -1,10 +1,33 @@
 #include "plugin/NppApi.h"
 
+#include "core/LineDiff.h"
+#include "core/MarkdownDocument.h"
+#include "core/Strings.h"
+
 #include <string>
 #include <vector>
 #include <algorithm>
 
 namespace nmf::npp {
+namespace {
+
+bool IsUtf8(HWND scintilla) {
+    return ::SendMessage(scintilla, SCI_GETCODEPAGE, 0, 0) == SC_CP_UTF8;
+}
+
+}  // namespace
+
+HINSTANCE PluginInstance() {
+    static const HMODULE module = [] {
+        HMODULE handle = nullptr;
+        ::GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&PluginInstance),
+            &handle);
+        return handle;
+    }();
+    return module;
+}
 
 HWND CurrentScintilla(const NppData& data) {
     int current = 0;
@@ -39,27 +62,9 @@ std::wstring PluginConfigDirectory(HWND nppHandle) {
     return buffer;
 }
 
-std::string CurrentScintillaText(HWND scintilla) {
-    if (scintilla == nullptr) {
-        return {};
-    }
-    const auto length = static_cast<size_t>(::SendMessage(scintilla, SCI_GETLENGTH, 0, 0));
-    std::string buffer(length + 1, '\0');
-    ::SendMessage(scintilla, SCI_GETTEXT, buffer.size(), reinterpret_cast<LPARAM>(buffer.data()));
-    buffer.resize(length);
-    return buffer;
-}
-
-bool CurrentScintillaIsUtf8(HWND scintilla) {
-    if (scintilla == nullptr) {
-        return true;
-    }
-    return ::SendMessage(scintilla, SCI_GETCODEPAGE, 0, 0) == SC_CP_UTF8;
-}
-
 void SetStatus(HWND nppHandle, const std::wstring& text) {
     if (nppHandle != nullptr) {
-        ::SendMessage(nppHandle, NPPM_SETSTATUSBAR, STATUSBAR_TYPING_MODE, reinterpret_cast<LPARAM>(text.c_str()));
+        ::SendMessage(nppHandle, NPPM_SETSTATUSBAR, STATUSBAR_DOC_TYPE, reinterpret_cast<LPARAM>(text.c_str()));
     }
 }
 
@@ -112,30 +117,112 @@ void SetScintillaFirstVisibleLine(HWND scintilla, int line) {
     ::SendMessage(scintilla, SCI_LINESCROLL, 0, displayLine - current);
 }
 
-std::string ScintillaLineText(HWND scintilla, int line) {
-    if (scintilla == nullptr || line < 0) {
-        return {};
+std::string ScintillaEol(HWND scintilla) {
+    switch (::SendMessage(scintilla, SCI_GETEOLMODE, 0, 0)) {
+        case SC_EOL_CRLF:
+            return "\r\n";
+        case SC_EOL_CR:
+            return "\r";
+        default:
+            return "\n";
     }
-    const auto length = static_cast<size_t>(::SendMessage(scintilla, SCI_LINELENGTH, line, 0));
-    if (length == 0) {
-        return {};
-    }
-    std::string buffer(length + 1, '\0');
-    ::SendMessage(scintilla, SCI_GETLINE, line, reinterpret_cast<LPARAM>(buffer.data()));
-    buffer.resize(length);
-    while (!buffer.empty() && (buffer.back() == '\n' || buffer.back() == '\r')) {
-        buffer.pop_back();
-    }
-    return buffer;
 }
 
-void ScintillaReplaceRange(HWND scintilla, ptrdiff_t start, ptrdiff_t end, const std::string& text) {
-    if (scintilla == nullptr || start < 0 || end < start) {
-        return;
+int ScintillaCaretLine(HWND scintilla) {
+    const auto caret = ::SendMessage(scintilla, SCI_GETCURRENTPOS, 0, 0);
+    return static_cast<int>(::SendMessage(scintilla, SCI_LINEFROMPOSITION, static_cast<WPARAM>(caret), 0));
+}
+
+std::string ScintillaText(HWND scintilla) {
+    return ScintillaText(scintilla, 0, static_cast<ptrdiff_t>(::SendMessage(scintilla, SCI_GETLENGTH, 0, 0)));
+}
+
+std::string ScintillaText(HWND scintilla, ptrdiff_t start, ptrdiff_t end) {
+    start = std::max<ptrdiff_t>(start, 0);
+    end = std::min(end, static_cast<ptrdiff_t>(::SendMessage(scintilla, SCI_GETLENGTH, 0, 0)));
+    if (start >= end) {
+        return {};
     }
+    const auto* bytes = reinterpret_cast<const char*>(::SendMessage(scintilla, SCI_GETRANGEPOINTER, static_cast<WPARAM>(start), end - start));
+    if (bytes == nullptr) {
+        return {};
+    }
+    std::string text(bytes, static_cast<size_t>(end - start));
+    return IsUtf8(scintilla) ? text : AnsiToUtf8(text);
+}
+
+std::string ScintillaSelection(HWND scintilla) {
+    return ScintillaText(
+        scintilla,
+        static_cast<ptrdiff_t>(::SendMessage(scintilla, SCI_GETSELECTIONSTART, 0, 0)),
+        static_cast<ptrdiff_t>(::SendMessage(scintilla, SCI_GETSELECTIONEND, 0, 0)));
+}
+
+std::string ScintillaLineText(HWND scintilla, int line) {
+    return ScintillaText(
+        scintilla,
+        static_cast<ptrdiff_t>(::SendMessage(scintilla, SCI_POSITIONFROMLINE, static_cast<WPARAM>(line), 0)),
+        static_cast<ptrdiff_t>(::SendMessage(scintilla, SCI_GETLINEENDPOSITION, static_cast<WPARAM>(line), 0)));
+}
+
+std::vector<std::string> ScintillaLines(HWND scintilla) {
+    return SplitLines(ScintillaText(scintilla));
+}
+
+ptrdiff_t ScintillaLengthOf(HWND scintilla, const std::string& textUtf8) {
+    return static_cast<ptrdiff_t>((IsUtf8(scintilla) ? textUtf8 : Utf8ToAnsi(textUtf8)).size());
+}
+
+ptrdiff_t ScintillaReplaceRange(HWND scintilla, ptrdiff_t start, ptrdiff_t end, const std::string& textUtf8) {
+    const auto bytes = IsUtf8(scintilla) ? textUtf8 : Utf8ToAnsi(textUtf8);
     ::SendMessage(scintilla, SCI_SETTARGETSTART, static_cast<WPARAM>(start), 0);
     ::SendMessage(scintilla, SCI_SETTARGETEND, static_cast<WPARAM>(end), 0);
-    ::SendMessage(scintilla, SCI_REPLACETARGET, text.size(), reinterpret_cast<LPARAM>(text.c_str()));
+    ::SendMessage(scintilla, SCI_REPLACETARGET, bytes.size(), reinterpret_cast<LPARAM>(bytes.c_str()));
+    return static_cast<ptrdiff_t>(bytes.size());
+}
+
+void ScintillaApplyLines(HWND scintilla, const std::vector<std::string>& current, const std::vector<std::string>& updated) {
+    const auto edits = DiffLines(current, updated);
+    if (edits.empty()) {
+        return;
+    }
+    const auto lineStart = [scintilla](int line) { return static_cast<ptrdiff_t>(::SendMessage(scintilla, SCI_POSITIONFROMLINE, static_cast<WPARAM>(line), 0)); };
+    const auto lineEnd = [scintilla](int line) { return static_cast<ptrdiff_t>(::SendMessage(scintilla, SCI_GETLINEENDPOSITION, static_cast<WPARAM>(line), 0)); };
+    const auto eol = ScintillaEol(scintilla);
+
+    UndoGroup undo(scintilla);
+    for (size_t index = edits.size(); index-- > 0;) {
+        const auto& edit = edits[index];
+        if (edit.kind == LineEdit::Kind::Change) {
+            const bool hasCaret = edit.line == ScintillaCaretLine(scintilla);
+            const auto column = static_cast<ptrdiff_t>(::SendMessage(scintilla, SCI_GETCURRENTPOS, 0, 0)) - lineStart(edit.line);
+            const auto length = ScintillaReplaceRange(scintilla, lineStart(edit.line), lineEnd(edit.line), edit.text);
+            if (hasCaret) {
+                ::SendMessage(scintilla, SCI_SETEMPTYSELECTION, static_cast<WPARAM>(lineStart(edit.line) + std::min(column, length)), 0);
+            }
+            continue;
+        }
+        // Whole lines come and go in one step per block, which is much faster.
+        const int step = edit.kind == LineEdit::Kind::Remove ? 1 : 0;
+        const int last = edit.line;
+        const size_t end = index + 1;
+        while (index > 0 && edits[index - 1].kind == edit.kind && edits[index - 1].line == edits[index].line - step) {
+            --index;
+        }
+        const int first = edits[index].line;
+        if (edit.kind == LineEdit::Kind::Insert) {
+            std::string block;
+            for (size_t added = index; added < end; ++added) {
+                block += first > 0 ? eol + edits[added].text : edits[added].text + eol;
+            }
+            const auto position = first > 0 ? lineEnd(first - 1) : 0;
+            ScintillaReplaceRange(scintilla, position, position, block);
+        } else if (first > 0) {
+            ScintillaReplaceRange(scintilla, lineEnd(first - 1), lineEnd(last), "");
+        } else {
+            ScintillaReplaceRange(scintilla, 0, std::max(lineStart(last + 1), lineEnd(last)), "");
+        }
+    }
 }
 
 }  // namespace nmf::npp
