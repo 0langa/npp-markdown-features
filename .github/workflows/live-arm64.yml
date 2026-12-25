@@ -4,23 +4,19 @@ on:
   push:
     branches: [test/arm64]
 
+defaults:
+  run:
+    shell: pwsh
+
 jobs:
-  live:
+  prepare:
     runs-on: windows-11-arm
-    timeout-minutes: 50
-    defaults:
-      run:
-        shell: pwsh
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - name: Machine
-        run: |
-          "NMF_SP=$env:RUNNER_TEMP\live" >> $env:GITHUB_ENV
-          "NMF_REPO=$env:GITHUB_WORKSPACE" >> $env:GITHUB_ENV
-          python live/machine.py
-          python -m pip install -q --disable-pip-version-check pillow
       - name: Build, unit tests and package
         run: |
+          "NMF_SP=$env:RUNNER_TEMP\live" >> $env:GITHUB_ENV
           ./scripts/build.ps1 -Configuration Release -Architecture arm64
           powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -Configuration Release -Architecture arm64
       - name: Build the logging copy
@@ -33,19 +29,55 @@ jobs:
         run: ./live/setup.ps1
       - name: Compare the core's output
         run: cmd /c live\compare.bat
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kit
+          path: |
+            ${{ runner.temp }}/live/npp
+            ${{ runner.temp }}/live/deps
+
+  live:
+    needs: prepare
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: preview, tests: "v_view|v_links|v_flash|v_crash" }
+          - { part: diagrams, tests: "v_mermaid|v_sync" }
+          - { part: editing, tests: "v_keys|v_edit|v_tool|n_test|v_dbg|v_mem" }
+          - { part: rest, tests: "v_misc|v_set|v_more" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: kit
+          path: ${{ runner.temp }}/live
+      - name: Machine
+        run: |
+          "NMF_SP=$env:RUNNER_TEMP\live" >> $env:GITHUB_ENV
+          "NMF_REPO=$env:GITHUB_WORKSPACE" >> $env:GITHUB_ENV
+          "PYTHONDONTWRITEBYTECODE=1" >> $env:GITHUB_ENV
+          python -m pip install -q --disable-pip-version-check pillow
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\live\work", "$env:RUNNER_TEMP\live\logs" | Out-Null
+          icacls "$env:RUNNER_TEMP\live" /grant '*S-1-1-0:(OI)(CI)F' /T /Q
+          icacls "$env:GITHUB_WORKSPACE" /grant '*S-1-1-0:(OI)(CI)F' /T /Q
+          python live/machine.py
+          python live/lower.py python live/machine.py | Select-String elevated
       - name: Live tests
         env:
           NMF_SLOW: "1.6"
           NMF_JOBS: "2"
+          NMF_ONLY: ${{ matrix.tests }}
           PYTHONIOENCODING: utf-8
         run: |
-          & 'C:\Program Files\Git\bin\bash.exe' live/run.sh 12000 arm64
+          python live/lower.py 'C:\Program Files\Git\bin\bash.exe' live/run.sh 12000 arm64
           python live/expect.py arm64
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: live-arm64
+          name: live-${{ matrix.part }}
           path: |
             ${{ runner.temp }}/live/logs
             ${{ runner.temp }}/live/work/*.png
-            dist/*.zip

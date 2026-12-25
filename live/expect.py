@@ -1,6 +1,7 @@
 import re,os,sys
 d=os.environ["NMF_SP"]+r"\logs"+"\\"+sys.argv[1]
 E={
+"v_dbg":[r"\(ARM 64-bit\)",r"NppMarkdownFeatures \(1\.1\.1\)"],"v_mem":[r"private MB"],
 "v_links_a":[r"refresh +opened: \[\] \| url still a.md: True",r"web +opened: \['https://example.com/a\?b=1&c=2'\]",r"mail +opened: \['mailto:a@b.example'\]",r"pdf +opened: \['C:.*doc.pdf'\] \| tab: a.md",r"dir +opened: \['C:.*sub dir'\]",r"bat +opened: \[\] \| tab: run.bat \| ran: False",r"furlbat +opened: \[\] \| tab: run.bat \| ran: False",r"exe +opened: \[\] \| tab: app.exe \| ran: False",r"html +opened: \[\] \| tab: page.html",r"space +opened: \[\] \| tab: x.md",r"rel +opened: \[\] \| tab: other.md",r"frag +tab: other.md \| heading top in preview: 8",r"frag +source first line: '## Gr"],
 "v_links_b":[r"_blank +opened: \['https://example.com/blank'\]",r"_blank md +opened: \[\] \| tab: other.md",r"ctrl\+click opened: \['https://example.com/a",r"middle +opened: \['https://example.com/a",r"form +opened: \[\]",r"js +title: +opened: \[\]",r"missing +status: Markdown Features: not found",r"settings +dialog: \[\['This link opens another app",r"settings +after No -> opened: \[\] \| dialogs left: 0",r"unc +dialog: \[\['This link opens a file on another computer",r"unc +after No -> opened: \[\] \| dialogs left: 0",r"back +url: a.md",r"self#end +tab: a.md \| End heading top: 0"],
 "v_links_c":[r"unc +after No: \[\]",r"drop run.bat opened: \[\] \| tab: run.bat \| ran: False",r"drop doc.pdf opened: \['C:.*doc.pdf'\] \| tab: a.md",r"scripted +opened: \['C:.*doc.pdf'\] \| page: a.md"],
@@ -29,10 +30,11 @@ E={
 "v_mermaid_kinds":[r"(?s)(svg \d+x\d+ pos=.*?){21}",r"leftovers in body +0"],"v_mermaid_error":[r"broken ones stay code +\['flowchart TD\\n  A -->', 'nonsense here'\]",r"library loaded: False"],
 "v_mermaid_scroll":[r"\[\(2.5, True\), \(0.05, True\), \(0.12, True\), \(0.3, True\), \(1.2, True\)\]",r"moved by 0"],"v_mermaid_print":[r"drawn by then 8 of 8",r"dialogs opened +1"],"v_mermaid_theme":[r"light +page rgb\(255, 255, 255\)",r"dark +page rgb\(31, 31, 31\)"],"v_mermaid_tabs":[r"\('a', 'A', 1\), \('b', 'B', 2\), \('c', 'C', 0\)"],
 }
-ok=bad=0
+ok=bad=0; only=os.environ.get('NMF_ONLY',''); E={k:v for k,v in E.items() if re.search(only,k)}
 for f,rx in E.items():
     p=os.path.join(d,f+".txt"); t=open(p,encoding="utf-8",errors="replace").read() if os.path.exists(p) else ""
     for r in rx:
         if re.search(r,t): ok+=1
         else: bad+=1; print("MISSING",f,r); print("   ",t[:700].replace("\n","\n    ")) if t else print("    no output file")
 extra=[x for x in os.listdir(d) if x[:-4] not in E]; print("checks ok",ok,"failed",bad,"| files without checks",extra)
+sys.exit(1 if bad else 0)
