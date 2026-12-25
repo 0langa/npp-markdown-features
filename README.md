@@ -3,11 +3,11 @@
 [![Latest release](https://img.shields.io/github/v/release/0langa/npp-markdown-features?sort=semver)](https://github.com/0langa/npp-markdown-features/releases/latest)
 [![Windows Build](https://github.com/0langa/npp-markdown-features/actions/workflows/windows-build.yml/badge.svg)](https://github.com/0langa/npp-markdown-features/actions/workflows/windows-build.yml)
 [![License: MIT](https://img.shields.io/github/license/0langa/npp-markdown-features)](LICENSE)
-![Platform: Windows x64 and x86](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20x86-blue)
+![Platform: Windows x64, x86 and ARM64](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20x86%20%7C%20ARM64-blue)
 
 An all-in-one Markdown plugin for Notepad++ — rendering, navigation, editing assistance, tables, links, export, and cleanup in a single native plugin with one menu and one settings file.
 
-Version **1.1.1** · Windows x64 and x86 · MIT licensed · requires the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11).
+Version **1.1.1** · Windows x64, x86 and ARM64 · MIT licensed · requires the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11).
 
 ## Finding text and editing in preview
 
@@ -35,7 +35,7 @@ All editing assists apply only to Markdown files (configurable extensions), grou
 ## Install
 
 1. Close Notepad++.
-2. Download the zip that matches your Notepad++ from the [**Releases** page](https://github.com/0langa/npp-markdown-features/releases/latest): `win-x64` for the 64-bit version, `win-x86` for the 32-bit version. `? > Debug Info...` in Notepad++ shows which one you have.
+2. Download the zip that matches your Notepad++ from the [**Releases** page](https://github.com/0langa/npp-markdown-features/releases/latest): `win-x64` for the 64-bit version, `win-x86` for the 32-bit version, `win-arm64` for the ARM64 version. `? > Debug Info...` in Notepad++ shows which one you have.
 3. Copy `NppMarkdownFeatures.dll` from the zip into the `plugins\NppMarkdownFeatures\` folder of your Notepad++ (create the folder if needed). Notepad++ is usually in `C:\Program Files\Notepad++`, the 32-bit version in `C:\Program Files (x86)\Notepad++`.
 4. Start Notepad++ — you'll find everything under `Plugins > Markdown Features`.
 
@@ -49,7 +49,7 @@ All shortcuts can be changed under `Settings > Shortcut Mapper... > Plugin comma
 
 ## Build
 
-Requirements: Windows x64, CMake, Ninja, NuGet CLI, Visual Studio C++ x64/x86 build tools, WebView2 Runtime.
+Requirements: Windows, CMake, Ninja, NuGet CLI, Visual Studio C++ build tools (x64/x86, or ARM64 for that version), WebView2 Runtime.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Configuration Release     # build + unit tests
@@ -57,7 +57,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\package.ps1 -Configuration Re
 powershell -ExecutionPolicy Bypass -File .\scripts\install-local.ps1 -Configuration Release
 ```
 
-The scripts build the x64 version. Add `-Architecture x86` for the 32-bit one.
+The scripts build the x64 version. Add `-Architecture x86` or `-Architecture arm64` for the others. The unit tests of the ARM64 version only run on an ARM64 PC, so elsewhere they are skipped.
 
 Dependencies are pinned and fetched at configure time: [cmark-gfm](https://github.com/github/cmark-gfm) (parsing/rendering), [nlohmann/json](https://github.com/nlohmann/json) (settings), and the WebView2 SDK (NuGet). [highlight.js](https://github.com/highlightjs/highlight.js) 11.9.0 and [Mermaid](https://github.com/mermaid-js/mermaid) 13.0.0 are vendored under `third_party/` and embedded in the plugin; Mermaid diagrams render without a network connection.
 

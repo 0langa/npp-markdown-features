@@ -12,7 +12,8 @@ instance before tagging.
 
 ### Added
 
-- **32-bit version (x86)** for the 32-bit Notepad++, with the same features.
+- **32-bit (x86) and ARM64 versions** for the 32-bit and the ARM64 Notepad++, with the same
+  features.
 
 ### Fixed
 
