@@ -44,10 +44,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: preview, tests: "v_view|v_links|v_flash|v_crash" }
-          - { part: diagrams, tests: "v_mermaid|v_sync" }
-          - { part: editing, tests: "v_keys|v_edit|v_tool|n_test|v_dbg|v_mem" }
-          - { part: rest, tests: "v_misc|v_set|v_more" }
+          - { part: preview, tests: "v_view|v_links|v_flash|v_crash", jobs: 2 }
+          - { part: diagrams, tests: "v_mermaid|v_sync", jobs: 2 }
+          - { part: editing, tests: "v_keys|v_edit|v_tool|n_test|v_dbg|v_mem", jobs: 2 }
+          - { part: rest, tests: "v_misc|v_set|v_more", jobs: 2 }
+          - { part: paint, tests: "v_first", jobs: 1 }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v7
@@ -68,7 +69,7 @@ jobs:
       - name: Live tests
         env:
           NMF_SLOW: "1.6"
-          NMF_JOBS: "2"
+          NMF_JOBS: ${{ matrix.jobs }}
           NMF_ONLY: ${{ matrix.tests }}
           PYTHONIOENCODING: utf-8
         run: |

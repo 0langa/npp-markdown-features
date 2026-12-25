@@ -36,8 +36,11 @@ try:
     if part=="export":
         os.makedirs(d+r"\img",exist_ok=True); open(d+r"\img\a b.png","wb").write(b"x"); n=Npp(V,port,[w("a.md","# Größe\n\n![i](img/a%20b.png) [n](note.md#x) [top](#größe) [w](https://x.example)\n\n```cpp\nint x;\n```\n")]); s=n.cur()
         def export(target):
-            n.cmd("Export HTML...",post=True); D=dlg(5); time.sleep(.8); E=[h for h in kids(D) if cls(h)=="Edit" and u.IsWindowVisible(h)]; settxt(E[0],target); time.sleep(.2); u.PostMessageW(D,0x111,1,0); e=time.time()+5
+            n.cmd("Export HTML...",post=True); D=dlg(5); e=time.time()+8; E=[]
+            while time.time()<e and not (E and wtext(E[0])): E=[h for h in kids(D) if cls(h)=="Edit" and u.IsWindowVisible(h)]; time.sleep(.1)
+            P("  dialog",txt(D),"| suggested name",[wtext(x) for x in E]); time.sleep(.5); settxt(E[0],target); time.sleep(.3); got=wtext(E[0]); u.PostMessageW(D,0x111,1,0); e=time.time()+6
             while time.time()<e and not os.path.exists(target): time.sleep(.05)
+            if not os.path.exists(target): P("  NOT SAVED, typed name",got,"| folder exists",os.path.isdir(os.path.dirname(target)),"| dialogs",[(txt(h),[wtext(x) for x in kids(h) if cls(x) in("Static","Edit") and wtext(x)][:6]) for h in tops(n.p.pid) if cls(h)=="#32770" and u.IsWindowVisible(h)]); n.shot(SP+r"\work\export_failed.png",D if u.IsWindow(D) else None)
             time.sleep(.3); return open(target,encoding="utf-8").read() if os.path.exists(target) else None
         name=[x for x in n.cmds if "xport" in x]; P("command",name); import re
         for t in(d+r"\a.html",d+r"\out\b.html"):
