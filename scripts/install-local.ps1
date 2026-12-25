@@ -1,7 +1,7 @@
 param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
     [string]$Configuration = 'Release',
-    [ValidateSet('x64', 'x86')]
+    [ValidateSet('x64', 'x86', 'arm64')]
     [string]$Architecture = 'x64',
     [string]$NotepadPlusPlusDir = $(if ($Architecture -eq 'x86') { 'C:\Program Files (x86)\Notepad++' } else { 'C:\Program Files\Notepad++' })
 )

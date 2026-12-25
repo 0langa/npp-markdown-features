@@ -1,7 +1,7 @@
 param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
     [string]$Configuration = 'Release',
-    [ValidateSet('x64', 'x86')]
+    [ValidateSet('x64', 'x86', 'arm64')]
     [string]$Architecture = 'x64'
 )
 
@@ -36,7 +36,7 @@ if ("$fileVersion" -ne "$version.0") {
 # Notepad++ only loads plugins built for its own architecture.
 $bytes = [IO.File]::ReadAllBytes($dll)
 $machine = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3C) + 4)
-if ($machine -ne @{ x64 = 0x8664; x86 = 0x014C }[$Architecture]) {
+if ($machine -ne @{ x64 = 0x8664; x86 = 0x014C; arm64 = 0xAA64 }[$Architecture]) {
     throw ('The DLL is not built for {0} (machine type 0x{1:X4})' -f $Architecture, $machine)
 }
 # Notepad++ does not install the Visual C++ runtime, so the DLL must not need it.
