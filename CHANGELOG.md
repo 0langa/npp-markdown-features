@@ -8,6 +8,12 @@ The 1.0.0 release completes the ten planned features, each shipped and verified 
 own release. Every version was unit-tested and live-verified against a real Notepad++
 instance before tagging.
 
+## [1.1.1] — unreleased
+
+### Added
+
+- **32-bit version (x86)** for the 32-bit Notepad++, with the same features.
+
 ## [1.1.0] — 2026-12-24
 
 ### Added
@@ -207,6 +213,7 @@ Rendered Markdown view with block-level scroll sync (`Ctrl+Shift+M`).
 - External links open in the browser; page scripts are always disabled, so a Markdown file
   can never run JavaScript.
 
+[1.1.1]: https://github.com/0langa/npp-markdown-features/releases/tag/v1.1.1
 [1.1.0]: https://github.com/0langa/npp-markdown-features/releases/tag/v1.1.0
 [1.0.2]: https://github.com/0langa/npp-markdown-features/releases/tag/v1.0.2
 [1.0.1]: https://github.com/0langa/npp-markdown-features/releases/tag/v1.0.1

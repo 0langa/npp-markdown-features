@@ -1,12 +1,14 @@
 param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
-    [string]$Configuration = 'Release'
+    [string]$Configuration = 'Release',
+    [ValidateSet('x64', 'x86')]
+    [string]$Architecture = 'x64'
 )
 
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$buildDir = Join-Path $repoRoot 'build'
+$buildDir = Join-Path $repoRoot "build\$Architecture"
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 if (-not (Test-Path $vswhere)) {
@@ -15,12 +17,13 @@ if (-not (Test-Path $vswhere)) {
 
 $vsInstall = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if ([string]::IsNullOrWhiteSpace($vsInstall)) {
-    throw "Visual Studio C++ x64 build tools not found."
+    throw "Visual Studio C++ x64/x86 build tools not found."
 }
 
-$vcvars = Join-Path $vsInstall 'VC\Auxiliary\Build\vcvars64.bat'
+$vcvarsName = if ($Architecture -eq 'x86') { 'vcvarsamd64_x86.bat' } else { 'vcvars64.bat' }
+$vcvars = Join-Path $vsInstall "VC\Auxiliary\Build\$vcvarsName"
 if (-not (Test-Path $vcvars)) {
-    throw "vcvars64.bat not found: $vcvars"
+    throw "$vcvarsName not found: $vcvars"
 }
 
 $cache = Join-Path $buildDir 'CMakeCache.txt'

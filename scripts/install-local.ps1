@@ -1,21 +1,24 @@
 param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
     [string]$Configuration = 'Release',
-    [string]$NotepadPlusPlusDir = 'C:\Program Files\Notepad++'
+    [ValidateSet('x64', 'x86')]
+    [string]$Architecture = 'x64',
+    [string]$NotepadPlusPlusDir = $(if ($Architecture -eq 'x86') { 'C:\Program Files (x86)\Notepad++' } else { 'C:\Program Files\Notepad++' })
 )
 
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$sourceDll = Join-Path $repoRoot "build\bin\$Configuration\NppMarkdownFeatures.dll"
+$buildDir = Join-Path $repoRoot "build\$Architecture"
+$sourceDll = Join-Path $buildDir "bin\$Configuration\NppMarkdownFeatures.dll"
 if (-not (Test-Path $sourceDll)) {
-    $sourceDll = Join-Path $repoRoot 'build\NppMarkdownFeatures.dll'
+    $sourceDll = Join-Path $buildDir 'NppMarkdownFeatures.dll'
 }
 $targetDir = Join-Path $NotepadPlusPlusDir 'plugins\NppMarkdownFeatures'
 $targetDll = Join-Path $targetDir 'NppMarkdownFeatures.dll'
 
 if (-not (Test-Path $sourceDll)) {
-    & (Join-Path $PSScriptRoot 'build.ps1') -Configuration $Configuration
+    & (Join-Path $PSScriptRoot 'build.ps1') -Configuration $Configuration -Architecture $Architecture
 }
 
 if (-not (Test-Path (Join-Path $NotepadPlusPlusDir 'notepad++.exe'))) {
