@@ -73,13 +73,20 @@ window.nmfPreview = (() => {
     return Math.abs(shown - near) < Math.abs(written - near) ? shown : written;
   }
 
+  function target(line, ratio) {
+    const known = line >= 1 && measure().flow.length > 1;
+    return Math.min(room(), known ? Math.max(0, heightOf(line, ratio) - PAD) : ratio * room());
+  }
+
+  // When something above the visible part changes its height, the browser
+  // scrolls along by itself. The page then still shows the same line.
   function untouched() {
-    return placed !== null && Math.abs(scrollY - placed.y) < 2;
+    return placed !== null
+      && (Math.abs(scrollY - placed.y) < 2 || Math.abs(scrollY - target(placed.line, placed.ratio)) < 2);
   }
 
   function place(line, ratio) {
-    const known = line >= 1 && measure().flow.length > 1;
-    scrollTo({ top: known ? Math.max(0, heightOf(line, ratio) - PAD) : ratio * room(), behavior: 'instant' });
+    scrollTo({ top: target(line, ratio), behavior: 'instant' });
     placed = { y: scrollY, line, ratio };
   }
 

@@ -554,6 +554,8 @@ void WebViewHost::FollowLink(const std::wstring& url, bool userInitiated) {
 
 void WebViewHost::OnPageReady() {
     webView_->ExecuteScript(kPreviewScript, nullptr);
+    // Before the libraries: they take long enough for the page's top to show.
+    PlacePage(scrollTarget_);
     if (html_.find("<pre") != std::string::npos && !HighlightScript().empty()) {
         webView_->ExecuteScript(HighlightScript().c_str(), nullptr);
         webView_->ExecuteScript(L"if (window.hljs) { hljs.highlightAll(); }", nullptr);
@@ -563,7 +565,6 @@ void WebViewHost::OnPageReady() {
         webView_->ExecuteScript(MermaidScript().c_str(), nullptr);
         webView_->ExecuteScript(kDiagramScript, nullptr);
     }
-    PlacePage(scrollTarget_);
     pageReady_ = true;
 }
 

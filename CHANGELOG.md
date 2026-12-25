@@ -14,6 +14,13 @@ instance before tagging.
 
 - **32-bit version (x86)** for the 32-bit Notepad++, with the same features.
 
+### Fixed
+
+- The preview no longer jumps to the top for a moment each time a document with Mermaid
+  diagrams is refreshed.
+- The preview no longer creeps down by a pixel on each refresh when there are pictures above
+  the visible part.
+
 ## [1.1.0] — 2026-12-24
 
 ### Added
