@@ -14,7 +14,11 @@ def wait(cond,t=12):
 for i in range(4):
     n=Npp("new",port+100*i,[d+r"\a.md"])
     try:
-        u.keybd_event(0x1B,0,0,0); u.keybd_event(0x1B,0,2,0); time.sleep(.6); click(1000,15); time.sleep(.6); f=u.GetForegroundWindow(); G.grab().save(SP+r"\work\real_%d_source.png"%i); before=text()
+        u.keybd_event(0x1B,0,0,0); u.keybd_event(0x1B,0,2,0); time.sleep(.6); 
+        for _ in range(20):  # the fresh machine opens windows of its own
+            click(1000,15); time.sleep(.6); f=u.GetForegroundWindow()
+            if f==n.h and text()<=3: break
+         G.grab().save(SP+r"\work\real_%d_source.png"%i); before=text()
         click(852,62); a=wait(lambda: text()>12); G.grab().save(SP+r"\work\real_%d_preview.png"%i); time.sleep(.5); click(852,62); b=wait(lambda: text()<=3); time.sleep(.5); G.grab().save(SP+r"\work\real_%d_back.png"%i); click(852,62); c=wait(lambda: text()>12); R.append((a,b,c)); print("in front:",f==n.h,"| colours before",before,"| preview after",a,"s | source again after",b,"s | second preview after",c,"s")
     finally: n.close()
     time.sleep(1)
