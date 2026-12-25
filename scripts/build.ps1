@@ -1,7 +1,7 @@
 param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
     [string]$Configuration = 'Release',
-    [ValidateSet('x64', 'x86')]
+    [ValidateSet('x64', 'x86', 'arm64')]
     [string]$Architecture = 'x64'
 )
 
@@ -15,16 +15,19 @@ if (-not (Test-Path $vswhere)) {
     throw "vswhere.exe not found: $vswhere"
 }
 
-$vsInstall = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+$tools = if ($Architecture -eq 'arm64') { 'ARM64' } else { 'x86.x64' }
+$vsInstall = & $vswhere -latest -products * -requires "Microsoft.VisualStudio.Component.VC.Tools.$tools" -property installationPath
 if ([string]::IsNullOrWhiteSpace($vsInstall)) {
-    throw "Visual Studio C++ x64/x86 build tools not found."
+    throw "Visual Studio C++ build tools for $Architecture not found."
 }
 
-$vcvarsName = if ($Architecture -eq 'x86') { 'vcvarsamd64_x86.bat' } else { 'vcvars64.bat' }
-$vcvars = Join-Path $vsInstall "VC\Auxiliary\Build\$vcvarsName"
+$vcvars = Join-Path $vsInstall 'VC\Auxiliary\Build\vcvarsall.bat'
 if (-not (Test-Path $vcvars)) {
-    throw "$vcvarsName not found: $vcvars"
+    throw "vcvarsall.bat not found: $vcvars"
 }
+# vcvarsall.bat calls a toolset <this PC>_<target>, or just <target> if both are the same.
+$thisPc = "$([Runtime.InteropServices.RuntimeInformation]::OSArchitecture)".ToLowerInvariant()
+$toolset = if ($Architecture -eq $thisPc) { $Architecture } else { "${thisPc}_$Architecture" }
 
 $cache = Join-Path $buildDir 'CMakeCache.txt'
 if (Test-Path $cache) {
@@ -34,16 +37,20 @@ if (Test-Path $cache) {
     }
 }
 
-$configure = "call `"$vcvars`" >nul && cmake -S `"$repoRoot`" -B `"$buildDir`" -G Ninja -DCMAKE_BUILD_TYPE=$Configuration"
-$build = "call `"$vcvars`" >nul && cmake --build `"$buildDir`" --parallel"
-$test = "call `"$vcvars`" >nul && ctest --test-dir `"$buildDir`" --output-on-failure"
+$configure = "call `"$vcvars`" $toolset >nul && cmake -S `"$repoRoot`" -B `"$buildDir`" -G Ninja -DCMAKE_BUILD_TYPE=$Configuration"
+$build = "call `"$vcvars`" $toolset >nul && cmake --build `"$buildDir`" --parallel"
+$test = "call `"$vcvars`" $toolset >nul && ctest --test-dir `"$buildDir`" --output-on-failure"
 
 cmd /c $configure
 if ($LASTEXITCODE -ne 0) { throw "CMake configure failed." }
 cmd /c $build
 if ($LASTEXITCODE -ne 0) { throw "CMake build failed." }
-cmd /c $test
-if ($LASTEXITCODE -ne 0) { throw "CTest failed." }
+if ($Architecture -eq 'arm64' -and $thisPc -ne 'arm64') {
+    Write-Warning 'The unit tests were skipped: ARM64 programs only run on an ARM64 PC.'
+} else {
+    cmd /c $test
+    if ($LASTEXITCODE -ne 0) { throw "CTest failed." }
+}
 
 $dll = Join-Path $buildDir "bin\$Configuration\NppMarkdownFeatures.dll"
 if (-not (Test-Path $dll)) {

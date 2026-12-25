@@ -2,17 +2,20 @@ name: Windows Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, test/arm64]
   pull_request:
     branches: [main]
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        architecture: [x64, x86]
+        include:
+          - { architecture: x64, runner: windows-latest }
+          - { architecture: x86, runner: windows-latest }
+          - { architecture: arm64, runner: windows-11-arm }
     steps:
       - uses: actions/checkout@v7
 
