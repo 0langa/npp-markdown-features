@@ -4,6 +4,13 @@ on:
   push:
     branches: [test/arm64]
 
+permissions:
+  contents: read
+  actions: read
+
+env:
+  RELEASE_RUN: "51856279014"  # the build of main whose zip is going to be published
+
 defaults:
   run:
     shell: pwsh
@@ -25,6 +32,13 @@ jobs:
           git archive HEAD | tar -xf - -C "$env:NMF_SP\log"
           python live/patch_log.py "$env:NMF_SP\log"
           & "$env:NMF_SP\log\scripts\build.ps1" -Architecture arm64 | Select-Object -Last 3
+      - name: Take the release zip instead of our own build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Remove-Item dist -Recurse -Force
+          gh run download $env:RELEASE_RUN -n NppMarkdownFeatures-win-arm64 -D dist
+          Get-ChildItem dist | Get-FileHash | Format-List Hash, Path
       - name: Set up Notepad++
         run: ./live/setup.ps1
       - name: Compare the core's output
