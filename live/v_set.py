@@ -12,6 +12,9 @@ def dlg(t=3):
 cfgf=lambda: json.load(open(n.set+r"\plugins\Config\NppMarkdownFeatures\settings.json"))
 u.GetDlgItem.restype=W.HWND; u.GetDlgItem.argtypes=[W.HWND,C.c_int]; u.GetNextDlgTabItem.restype=W.HWND; u.GetNextDlgTabItem.argtypes=[W.HWND,W.HWND,W.BOOL]
 def wtext(h): L=S(h,0xE); b=C.create_unicode_buffer(L+1); S(h,0xD,L+1,C.addressof(b)); return b.value
+def typetxt(h,t):
+    S(h,0xB1,0,-1)  # like a user: select all, then type
+    for ch in t: S(h,0x102,ord(ch),1)
 def settxt(h,t): b=C.create_unicode_buffer(t); S(h,0xC,0,C.addressof(b))
 def combo(h):
     r=[]
@@ -38,7 +41,7 @@ try:
         def export(target):
             n.cmd("Export HTML...",post=True); D=dlg(5); e=time.time()+8; E=[]
             while time.time()<e and not (E and wtext(E[0])): E=[h for h in kids(D) if cls(h)=="Edit" and u.IsWindowVisible(h)]; time.sleep(.1)
-            P("  dialog",txt(D),"| suggested name",[wtext(x) for x in E]); time.sleep(.5); settxt(E[0],target); time.sleep(.3); got=wtext(E[0]); u.PostMessageW(D,0x111,1,0); e=time.time()+6
+            P("  dialog",txt(D),"| suggested name",[wtext(x) for x in E]); time.sleep(.5); typetxt(E[0],target); time.sleep(.3); got=wtext(E[0]); u.PostMessageW(D,0x111,1,0); e=time.time()+6
             while time.time()<e and not os.path.exists(target): time.sleep(.05)
             if not os.path.exists(target): P("  NOT SAVED, typed name",got,"| folder exists",os.path.isdir(os.path.dirname(target)),"| dialogs",[(txt(h),[wtext(x) for x in kids(h) if cls(x) in("Static","Edit") and wtext(x)][:6]) for h in tops(n.p.pid) if cls(h)=="#32770" and u.IsWindowVisible(h)]); n.shot(SP+r"\work\export_failed.png",D if u.IsWindow(D) else None)
             time.sleep(.3); return open(target,encoding="utf-8").read() if os.path.exists(target) else None

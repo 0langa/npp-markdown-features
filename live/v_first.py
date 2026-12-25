@@ -3,6 +3,8 @@ import sys; from npp import *; import PIL.Image as I
 where,port=sys.argv[1],int(sys.argv[2]); real=where.startswith("real")
 if not real: iso(False,"n%d"%port)
 elif not os.environ.get("GITHUB_ACTIONS"): sys.exit("only on GitHub's machines, nobody sits in front of them")
+if real:  # Windows' first-run screen covers everything on a fresh machine
+    print("closed:",[x for x in("WWAHost.exe","UserOOBEBroker.exe","CloudExperienceHostBroker.exe","SystemSettings.exe") if subprocess.run(["taskkill","/F","/IM",x],capture_output=True).returncode==0]); time.sleep(3)
 d=SP+r"\work\docs%d"%port; os.makedirs(d,exist_ok=True); open(d+r"\a.md","w").write("# Doc\n\n"+"some words here\n\n"*60); R=[]
 def col(n):
     if real:

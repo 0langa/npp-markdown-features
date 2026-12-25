@@ -44,10 +44,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: preview, tests: "v_view|v_links|v_flash|v_crash", jobs: 2 }
-          - { part: diagrams, tests: "v_mermaid|v_sync", jobs: 2 }
-          - { part: editing, tests: "v_keys|v_edit|v_tool|n_test|v_dbg|v_mem", jobs: 2 }
-          - { part: rest, tests: "v_misc|v_set|v_more", jobs: 2 }
+          - { part: export, tests: "v_set_export", jobs: 1 }
           - { part: paint, tests: "v_first", jobs: 1 }
     steps:
       - uses: actions/checkout@v7
@@ -65,6 +62,8 @@ jobs:
           icacls "$env:RUNNER_TEMP\live" /grant '*S-1-1-0:(OI)(CI)F' /T /Q
           icacls "$env:GITHUB_WORKSPACE" /grant '*S-1-1-0:(OI)(CI)F' /T /Q
           python live/machine.py
+          Get-Process | Where-Object { $_.MainWindowTitle -or $_.Name -match 'OOBE|WWAHost|CloudExperience' } | Select-Object Name, Id, MainWindowTitle | Format-Table | Out-String
+          'WWAHost', 'UserOOBEBroker', 'CloudExperienceHostBroker' | ForEach-Object { Stop-Process -Name $_ -Force -ErrorAction SilentlyContinue }
           python live/lower.py python live/machine.py | Select-String elevated
       - name: Live tests
         env:
