@@ -59,6 +59,13 @@ class CDP:
         s.b=b""
         while b"\r\n\r\n" not in s.b: s.b+=s.k.recv(65536)
         s.b=s.b.split(b"\r\n\r\n",1)[1]; s.n=0; s.events=[]
+        # DevTools already lists the new address while the empty start page is still shown
+        end=time.time()+10
+        while match and "0.0.0.1" in t["url"] and time.time()<end:
+            try:
+                if s.ev("location.href!='about:blank' && !!window.nmfPreview") is True: break
+            except RuntimeError: pass
+            _sleep(.02)
     def _need(s,n):
         while len(s.b)<n:
             d=s.k.recv(1<<20)
