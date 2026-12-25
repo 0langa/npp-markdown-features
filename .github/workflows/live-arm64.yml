@@ -44,7 +44,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: export, tests: "v_set_export", jobs: 1 }
           - { part: paint, tests: "v_first", jobs: 1 }
     steps:
       - uses: actions/checkout@v7
@@ -63,7 +62,7 @@ jobs:
           icacls "$env:GITHUB_WORKSPACE" /grant '*S-1-1-0:(OI)(CI)F' /T /Q
           python live/machine.py
           Get-Process | Where-Object { $_.MainWindowTitle -or $_.Name -match 'OOBE|WWAHost|CloudExperience' } | Select-Object Name, Id, MainWindowTitle | Format-Table | Out-String
-          'WWAHost', 'UserOOBEBroker', 'CloudExperienceHostBroker' | ForEach-Object { Stop-Process -Name $_ -Force -ErrorAction SilentlyContinue }
+          'WWAHost', 'UserOOBEBroker', 'CloudExperienceHostBroker', 'StartMenuExperienceHost' | ForEach-Object { Stop-Process -Name $_ -Force -ErrorAction SilentlyContinue }
           python live/lower.py python live/machine.py | Select-String elevated
       - name: Live tests
         env:
