@@ -17,6 +17,7 @@ public:
     void SetTheme(std::string theme);
     // Extra user CSS appended after the built-in stylesheet.
     void SetCustomCss(std::string cssUtf8);
+    const std::string& CustomCss() const;
 
 private:
     std::string BuildDocument(const std::string& bodyHtml) const;

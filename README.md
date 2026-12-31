@@ -43,7 +43,19 @@ WebView2 profile data is stored under `%LOCALAPPDATA%\NppMarkdownFeatures\WebVie
 
 ## Settings
 
-`Plugins > Markdown Features > Settings...` covers how Markdown files open (last used view, source or preview), Markdown extensions, preview theme (follow Windows, light, dark), a custom CSS file, and the status bar text. The JSON settings file additionally holds fine-grained switches (`listEditing.smartEnter`, `tableEditing.smartTab`, `linkTools.pasteUrlAsLink`, `markdownView.zoom`).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png">
+  <img alt="The settings window of Markdown Features" src="docs/images/settings-light.png" width="560">
+</picture>
+
+`Plugins > Markdown Features > Settings...` opens a window with every setting of the plugin. Changes take effect at once, and the window can stay open beside the editor.
+
+- **Files** — how Markdown files open when Notepad++ starts (last used view, source or preview), and which file extensions count as Markdown.
+- **Preview** — theme (follow Windows, light or dark), zoom, and a CSS file of your own, which is read again whenever you come back to this window.
+- **Typing in Markdown files** — continue lists with Enter, move through tables with Tab, paste web addresses as links. `Smart Typing` in the menu switches all three together.
+- **Notepad++ window** — the document outline, and the word count, reading time and heading path in the status bar.
+
+The window takes its colors from Notepad++, light or dark, and works with the keyboard and with screen readers. `Settings file` shows the JSON file behind it in the Explorer.
 
 All shortcuts can be changed under `Settings > Shortcut Mapper... > Plugin commands`.
 

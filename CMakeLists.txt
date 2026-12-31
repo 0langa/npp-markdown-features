@@ -100,6 +100,18 @@ target_compile_definitions(nmf_core PUBLIC
   CMARK_GFM_STATIC_DEFINE CMARK_GFM_EXTENSIONS_STATIC_DEFINE
 )
 
+# The contents of the settings window and what draws them, without Notepad++.
+add_library(nmf_ui
+  src/ui/SettingsPage.cpp
+  src/ui/kit/Accessibility.cpp
+  src/ui/kit/Canvas.cpp
+  src/ui/kit/Color.cpp
+  src/ui/kit/Ui.cpp
+)
+configure_file(src/plugin/PluginVersion.h.in "${CMAKE_BINARY_DIR}/generated/PluginVersion.h" @ONLY)
+target_include_directories(nmf_ui PUBLIC "${CMAKE_BINARY_DIR}/generated")
+target_link_libraries(nmf_ui PUBLIC nmf_core d2d1 dwrite gdi32 ole32 oleaut32 uiautomationcore user32)
+
 add_library(NppMarkdownFeatures SHARED
   src/plugin/Plugin.cpp
   src/plugin/PluginResources.rc
@@ -111,7 +123,7 @@ add_library(NppMarkdownFeatures SHARED
   src/plugin/TableEditingController.cpp
   src/rendering/WebViewHost.cpp
   src/ui/OutlinePanel.cpp
-  src/ui/SettingsDialog.cpp
+  src/ui/SettingsWindow.cpp
   src/ui/StatusLine.cpp
   src/ui/ToolbarIcon.cpp
 )
@@ -119,10 +131,9 @@ set_target_properties(NppMarkdownFeatures PROPERTIES
   OUTPUT_NAME "NppMarkdownFeatures"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>"
 )
-configure_file(src/plugin/PluginVersion.h.in "${CMAKE_BINARY_DIR}/generated/PluginVersion.h" @ONLY)
-target_include_directories(NppMarkdownFeatures PRIVATE src "${WEBVIEW2_INCLUDE_DIR}" "${CMAKE_BINARY_DIR}/generated")
+target_include_directories(NppMarkdownFeatures PRIVATE src "${WEBVIEW2_INCLUDE_DIR}")
 target_link_libraries(NppMarkdownFeatures PRIVATE
-  nmf_core
+  nmf_ui
   WebView2LoaderStatic
   ole32
   shell32
@@ -132,11 +143,16 @@ target_link_libraries(NppMarkdownFeatures PRIVATE
   comctl32
   comdlg32
   advapi32
+  dwmapi
+  delayimp
 )
 target_compile_definitions(NppMarkdownFeatures PRIVATE NMF_PLUGIN_BUILD)
+# Only the settings window needs these, so Notepad++ starts without them.
+target_link_options(NppMarkdownFeatures PRIVATE /DELAYLOAD:d2d1.dll /DELAYLOAD:dwrite.dll /DELAYLOAD:dwmapi.dll /DELAYLOAD:UIAutomationCore.dll)
 
 if(MSVC)
   target_compile_options(nmf_core PRIVATE /W4 /permissive- /utf-8)
+  target_compile_options(nmf_ui PRIVATE /W4 /permissive- /utf-8)
   target_compile_options(NppMarkdownFeatures PRIVATE /W4 /permissive- /utf-8)
 endif()
 
@@ -144,7 +160,7 @@ if(BUILD_TESTING)
   add_executable(nmf_tests
     tests/main.cpp
   )
-  target_link_libraries(nmf_tests PRIVATE nmf_core)
+  target_link_libraries(nmf_tests PRIVATE nmf_ui)
   target_compile_definitions(nmf_tests PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
   if(MSVC)
     target_compile_options(nmf_tests PRIVATE /utf-8)

@@ -83,6 +83,10 @@ void MarkdownRenderer::SetCustomCss(std::string cssUtf8) {
     customCss_ = std::move(cssUtf8);
 }
 
+const std::string& MarkdownRenderer::CustomCss() const {
+    return customCss_;
+}
+
 std::string MarkdownRenderer::BuildDocument(const std::string& bodyHtml) const {
     // These styles become part of exported pages, where NOTICE.md lets everybody use them freely.
     static const char kBaseCss[] = R"(
