@@ -21,6 +21,7 @@ public:
         std::function<void(const std::string& target)> openLink;
         // WebView2 cannot run; the source has to be shown again.
         std::function<void(HRESULT reason)> unavailable;
+        std::function<void()> zoomChanged;
     };
 
     WebViewHost();

@@ -351,6 +351,9 @@ void WebViewHost::OnControllerCreated(ICoreWebView2Controller* controller) {
                 double zoom = 1.0;
                 if (sender != nullptr && SUCCEEDED(sender->get_ZoomFactor(&zoom))) {
                     zoomFactor_ = zoom;
+                    if (callbacks_.zoomChanged) {
+                        callbacks_.zoomChanged();
+                    }
                 }
                 return S_OK;
             })

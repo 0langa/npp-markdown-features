@@ -86,6 +86,30 @@ holding a filter edit box and a heading tree:
 - Dark mode is handled by `NPPM_DARKMODESUBCLASSANDTHEME` on creation and on
   `NPPN_DARKMODECHANGED`.
 
+## Settings Window
+
+`SettingsWindow` (src/ui) keeps no settings of its own. It shows what the plugin returns and
+hands every change to `ApplySettings` in `Plugin.cpp` at once, so the window, the menu and
+the preview always agree.
+
+- `SettingsPage` describes the rows. A new setting is one more call there and its effect in
+  `ApplySettings`.
+- `src/ui/kit` draws them: `Ui` is a small immediate-mode toolkit, `Canvas` draws with
+  Direct2D and DirectWrite, and `Accessibility` tells screen readers through UI Automation
+  what is on the page. It is a trimmed copy of the one in
+  [NppThemes](https://github.com/0langa/npp-themes).
+- Text fields are drawn too, but typing happens in a real edit control laid over them.
+- The plugin reads the custom CSS file again whenever the window becomes active. The window
+  hides and returns together with Notepad++ when that goes to the notification area.
+- The background, text and accent colors come from Notepad++ in its dark mode
+  (`NPPM_GETDARKMODECOLORS`) and from Windows otherwise. All others are derived from them.
+- `NPPM_MODELESSDIALOG` keeps Notepad++ from taking Tab, Ctrl+C and the like for itself. Its
+  message loop then drops letters typed outside a control, so the window fetches those in
+  `WM_KEYDOWN`.
+- Direct2D, DirectWrite, DWM and UI Automation are delay-loaded: the plugin needs them only
+  once the window is opened.
+- The unit tests draw the page into a bitmap and use it with clicks and keys.
+
 ## Open Questions
 
 - Whether rendered/raw mode should be global across all Markdown buffers or remembered per buffer by default.

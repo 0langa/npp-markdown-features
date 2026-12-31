@@ -9,6 +9,9 @@ namespace nmf::npp {
 constexpr UINT NPPMSG = WM_USER + 1000;
 constexpr UINT NPPM_GETCURRENTSCINTILLA = 2028;
 constexpr UINT NPPM_GETCURRENTLANGTYPE = 2029;
+constexpr UINT NPPM_MODELESSDIALOG = 2036;  // keeps Notepad++'s shortcuts away from a window
+constexpr WPARAM MODELESSDIALOGADD = 0;
+constexpr WPARAM MODELESSDIALOGREMOVE = 1;
 constexpr UINT NPPM_GETFULLCURRENTPATH = 4025;
 constexpr UINT NPPM_GETFILENAME = 4029;
 constexpr UINT NPPM_GETPLUGINSCONFIGDIR = 2070;
@@ -24,11 +27,28 @@ constexpr UINT NPPM_DMMHIDE = 2055;
 constexpr UINT NPPM_DMMUPDATEDISPINFO = 2056;
 constexpr UINT NPPM_DMMREGASDCKDLG = 2057;
 constexpr UINT NPPM_ISDARKMODEENABLED = 2131;
+constexpr UINT NPPM_GETDARKMODECOLORS = 2132;
 constexpr UINT NPPM_DARKMODESUBCLASSANDTHEME = 2136;
 
 // NppDarkMode::dmfInit / dmfHandleChange for NPPM_DARKMODESUBCLASSANDTHEME.
 constexpr WPARAM kDarkModeSubclassInit = 0x0000000B;
 constexpr WPARAM kDarkModeSubclassHandleChange = 0x0000000C;
+
+// NppDarkMode::Colors for NPPM_GETDARKMODECOLORS.
+struct DarkModeColors {
+    COLORREF background{};
+    COLORREF softerBackground{};
+    COLORREF hotBackground{};
+    COLORREF pureBackground{};  // of dialogs
+    COLORREF errorBackground{};
+    COLORREF text{};
+    COLORREF darkerText{};
+    COLORREF disabledText{};
+    COLORREF linkText{};
+    COLORREF edge{};
+    COLORREF hotEdge{};
+    COLORREF disabledEdge{};
+};
 
 // Docking manager (tTbData equivalent).
 constexpr UINT DWS_ICONTAB = 0x00000001;

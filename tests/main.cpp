@@ -16,6 +16,9 @@
 #include "plugin/PreviewCommands.h"
 #include "rendering/MarkdownRenderer.h"
 #include "rendering/WebViewUserDataFolder.h"
+#include "ui/SettingsPage.h"
+#include "ui/kit/Canvas.h"
+#include "ui/kit/Ui.h"
 
 #include <algorithm>
 #include <cstring>
@@ -80,6 +83,12 @@ void TestSettingsDefaultsAndRoundTrip() {
     settings.markdownView.theme = L"dark";
     settings.markdownView.customCssPath = L"C:\\styles\\my.css";
     settings.markdownView.zoom = 1.5;
+    settings.markdownView.toggleScope = L"perFile";
+    settings.markdownView.refreshMode = L"onType";
+    settings.outline.visible = true;
+    settings.listEditing.smartEnter = false;
+    settings.tableEditing.smartTab = false;
+    settings.linkTools.pasteUrlAsLink = false;
     store.Save(settings);
 
     auto loaded = store.Load();
@@ -91,6 +100,12 @@ void TestSettingsDefaultsAndRoundTrip() {
     CHECK(loaded.markdownView.theme == L"dark");
     CHECK(loaded.markdownView.customCssPath == L"C:\\styles\\my.css");
     CHECK(loaded.markdownView.zoom == 1.5);
+    CHECK(loaded.markdownView.toggleScope == L"perFile");
+    CHECK(loaded.markdownView.refreshMode == L"onType");
+    CHECK(loaded.outline.visible);
+    CHECK(!loaded.listEditing.smartEnter);
+    CHECK(!loaded.tableEditing.smartTab);
+    CHECK(!loaded.linkTools.pasteUrlAsLink);
 
     // Settings written by 1.0.2 keep reopening files the way they were left.
     std::ofstream(path) << R"({"markdownView": {"defaultMode": "rendered"}})";
@@ -970,11 +985,266 @@ void TestWebViewUserDataFolder() {
     CHECK(folder.find(L"Program Files") == std::wstring::npos);
 }
 
+void TestSplitExtensions() {
+    using Extensions = std::vector<std::wstring>;
+    CHECK((nmf::SplitExtensions(L".md, .markdown") == Extensions{L".md", L".markdown"}));
+    CHECK((nmf::SplitExtensions(L" MD,,mdx ,") == Extensions{L".md", L".mdx"}));
+    CHECK((nmf::SplitExtensions(L"*.md; *.txt") == Extensions{L".md", L".txt"}));
+    CHECK((nmf::SplitExtensions(L".md .rmd") == Extensions{L".md", L".rmd"}));
+    CHECK((nmf::SplitExtensions(L"") == Extensions{L".md", L".markdown"}));
+    CHECK((nmf::SplitExtensions(L" ;, *") == Extensions{L".md", L".markdown"}));
+}
+
+// Draws the settings page into a bitmap and uses it the way a person would.
+class SettingsPageUser {
+public:
+    explicit SettingsPageUser(float height = 900) : size_{nmf::SettingsPage::kWidth, height} {
+        Look();
+    }
+
+    // Until nothing moves any more. Returns true when a setting was changed.
+    bool Look(nmf::kit::Ui::Input input = {}, int frames = 100) {
+        bool changed = false;
+        bool moving = true;
+        for (int frame = 0; moving && frame < frames; ++frame) {
+            const RECT area{0, 0, static_cast<LONG>(size_.w), static_cast<LONG>(size_.h)};
+            const HDC dc = buffer_.prepare(nullptr, area.right, area.bottom);
+            if (dc == nullptr || !canvas_.begin(dc, area, 1.0f)) {
+                CHECK(!"the page can be drawn");
+                return false;
+            }
+            const auto colors = nmf::kit::UiColors::from(nmf::kit::rgb(0x202020), nmf::kit::rgb(0xE0E0E0), nmf::kit::rgb(0x0078D4));
+            ui.begin(canvas_, size_, colors, input, time_ += 0.05);
+            changed |= page.Draw(ui, size_, settings);
+            moving = ui.end();
+            canvas_.end();
+            lostTextEdit |= ui.textEdit() && !ui.textEditShown();
+            input = {};
+        }
+        return changed;
+    }
+    const nmf::kit::WidgetInfo& Find(const std::wstring& name) {
+        const auto& widgets = ui.widgets();
+        const auto found = std::find_if(widgets.begin(), widgets.end(), [&name](const auto& widget) { return widget.name == name; });
+        static const nmf::kit::WidgetInfo none;
+        return found == widgets.end() ? none : *found;
+    }
+    bool Click(const std::wstring& name) {
+        nmf::kit::Ui::Input input;
+        input.mouse = Find(name).area.center();
+        input.pressed = input.down = true;
+        const bool changed = Look(input);
+        input.pressed = input.down = false;
+        input.released = true;
+        return Look(input) || changed;
+    }
+    bool Press(int key, bool shift = false) {
+        nmf::kit::Ui::Input input;
+        input.key = key;
+        input.shift = shift;
+        return Look(input);
+    }
+    bool Type(wchar_t letter) {
+        nmf::kit::Ui::Input input;
+        input.letter = letter;
+        return Look(input);
+    }
+    bool Perform(const std::wstring& name, std::optional<double> number, std::optional<std::wstring> text) {
+        ui.perform({Find(name).id, number, text});
+        return Look();
+    }
+    void Focus(const std::wstring& name) {
+        ui.perform({Find(name).id, {}, {}, true});
+        Look();
+    }
+    std::wstring Focused() {
+        const auto& widgets = ui.widgets();
+        const auto found = std::find_if(widgets.begin(), widgets.end(), [this](const auto& widget) { return widget.id == ui.focused(); });
+        return found == widgets.end() ? L"" : found->name;
+    }
+
+    nmf::AppSettings settings;
+    nmf::SettingsPage page{L"C:\\Notepad++\\settings.json"};
+    nmf::kit::Ui ui;
+    bool lostTextEdit{};  // the window would have closed it
+
+private:
+    nmf::kit::Canvas canvas_;
+    nmf::kit::BackBuffer buffer_;
+    nmf::kit::Size size_;
+    double time_{1.0};
+};
+
+void TestSettingsPageShowsAndChangesEverySetting() {
+    SettingsPageUser user;
+    auto& view = user.settings.markdownView;
+    CHECK(user.Find(L"Last used view").on);
+    CHECK(user.Find(L"Markdown extensions").value == L".md, .markdown");
+    CHECK(user.Find(L"Follow Windows").on);
+    CHECK(user.Find(L"Zoom").value == L"100%");
+
+    CHECK(user.Click(L"Preview") && view.startupMode == nmf::StartupMode::Rendered);
+    CHECK(user.Click(L"Source") && view.startupMode == nmf::StartupMode::Raw);
+    CHECK(user.Click(L"Last used view") && view.startupMode == nmf::StartupMode::LastUsed);
+    CHECK(user.Click(L"Dark") && view.theme == L"dark");
+    CHECK(user.Click(L"Light") && view.theme == L"light");
+    CHECK(user.Click(L"Follow Windows") && view.theme == L"auto");
+    CHECK(!user.Click(L"Follow Windows"));
+
+    const std::vector<std::pair<std::wstring, bool*>> switches{
+        {L"Continue lists", &user.settings.listEditing.smartEnter},
+        {L"Tab through tables", &user.settings.tableEditing.smartTab},
+        {L"Paste web addresses as links", &user.settings.linkTools.pasteUrlAsLink},
+        {L"Document outline", &user.settings.outline.visible},
+        {L"Status bar details", &user.settings.statusBar.stats},
+    };
+    for (const auto& [name, value] : switches) {
+        const bool before = *value;
+        CHECK(user.Find(name).on == before);
+        CHECK(user.Click(name) && *value != before && user.Find(name).on != before);
+        CHECK(user.Press(VK_SPACE) && *value == before);  // the click has left the focus there
+    }
+
+    CHECK(user.Perform(L"Zoom", 130, std::nullopt) && view.zoom == 1.25);
+    CHECK(user.Find(L"Zoom").value == L"125%");
+    view.zoom = 1.07;  // set by an earlier version or in the file
+    CHECK(!user.Look() && user.Find(L"Zoom").value == L"107%");
+    CHECK(user.Perform(L"Zoom", 106, std::nullopt) && view.zoom == 1.0);
+    // Screen readers go up and down by 10 or 50 and must not get stuck.
+    for (const int step : {10, -10, 50, -50}) {
+        const double end = step > 0 ? 5.0 : 0.25;
+        for (int i = 0; i < 20 && view.zoom != end; ++i) {
+            user.Perform(L"Zoom", view.zoom * 100 + step, std::nullopt);
+        }
+        CHECK(view.zoom == end);
+    }
+}
+
+void TestSettingsPageTextFields() {
+    SettingsPageUser user;
+    auto& view = user.settings.markdownView;
+    CHECK(!user.Click(L"Markdown extensions"));
+    CHECK(user.ui.textEdit() && user.ui.textEdit()->text == L".md, .markdown");
+    user.ui.finishText(L"md; TXT");
+    CHECK(user.Look() && user.Find(L"Markdown extensions").value == L".md, .txt");
+    user.Click(L"Markdown extensions");
+    user.ui.cancelText();
+    CHECK(!user.Look() && user.Find(L"Markdown extensions").value == L".md, .txt");
+    user.Click(L"Markdown extensions");
+    CHECK(user.Perform(L"Markdown extensions", std::nullopt, L".mkd") && !user.ui.textEdit());  // or the old text would come back
+    CHECK(user.Find(L"Markdown extensions").value == L".mkd");
+
+    const auto file = std::filesystem::temp_directory_path() / L"nmf-settings-page.css";
+    std::ofstream(file) << "body {}";
+    CHECK(user.Find(L"Remove the custom CSS file").id == 0);
+    CHECK(user.Perform(L"Custom CSS file", std::nullopt, L" \"" + file.wstring() + L"\" ") && view.customCssPath == file.wstring());
+    CHECK(user.Find(L"Custom CSS file").help != L"This file does not exist");
+    std::filesystem::remove(file);
+    user.page.CheckFiles();
+    user.Look();
+    CHECK(user.Find(L"Custom CSS file").help == L"This file does not exist");
+    CHECK(user.Click(L"Remove the custom CSS file") && view.customCssPath.empty());
+
+    view.customCssPath = file.wstring();
+    user.Look();
+    user.Focus(L"Remove the custom CSS file");
+    CHECK(user.Press(VK_RETURN) && view.customCssPath.empty() && user.Focused() == L"Custom CSS file");
+}
+
+void TestSettingsPageKeyboardAndButtons() {
+    SettingsPageUser user;
+    auto& view = user.settings.markdownView;
+    const std::vector<std::wstring> stops{
+        L"Last used view", L"Markdown extensions", L"Follow Windows", L"Zoom", L"Custom CSS file", L"Browse\u2026", L"Continue lists",
+        L"Tab through tables", L"Paste web addresses as links", L"Document outline", L"Status bar details", L"Settings file", L"GitHub",
+    };
+    for (const auto& stop : stops) {
+        user.Press(VK_TAB);
+        CHECK(user.Focused() == stop);
+    }
+    user.Press(VK_TAB);
+    CHECK(user.Press(VK_RIGHT) && view.startupMode == nmf::StartupMode::Raw && user.Focused() == L"Source");
+    user.Press(VK_TAB, true);
+    CHECK(user.Focused() == L"GitHub");
+
+    // From a choice that is not selected, Tab leaves the row as well.
+    nmf::kit::Ui::Input mouse;
+    mouse.mouse = user.Find(L"Dark").area.center();
+    mouse.pressed = mouse.down = true;
+    user.Look(mouse);
+    mouse = {};
+    mouse.released = true;
+    CHECK(!user.Look(mouse) && view.theme == L"auto");
+    user.Press(VK_TAB);
+    CHECK(user.Focused() == L"Zoom");
+    user.Focus(L"Light");
+    user.Press(VK_TAB, true);
+    CHECK(user.Focused() == L"Markdown extensions");
+    user.Press(VK_TAB, true);
+    user.Press(VK_TAB, true);
+    CHECK(user.Focused() == L"GitHub");
+
+    using Request = nmf::SettingsPage::Request;
+    CHECK(user.page.TakeRequest() == Request::None);
+    CHECK(!user.Press(VK_RETURN) && user.page.TakeRequest() == Request::OpenWebsite);
+    CHECK(!user.Click(L"Settings file") && user.page.TakeRequest() == Request::ShowSettingsFile);
+    CHECK(!user.Click(L"Browse\u2026") && user.page.TakeRequest() == Request::BrowseForCss);
+
+    // The slider keeps the arrow keys, Home and End for itself.
+    user.Press(VK_TAB, true);
+    user.Press(VK_TAB, true);
+    CHECK(user.Focused() == L"Zoom");
+    CHECK(user.Press(VK_RIGHT) && view.zoom == 1.1);
+    CHECK(user.Press(VK_END) && view.zoom == 5.0);
+    CHECK(user.Press(VK_HOME) && view.zoom == 0.25);
+}
+
+void TestSettingsPageInLowWindow() {
+    SettingsPageUser user(300);
+    CHECK(!user.Find(L"Status bar details").visible());
+    user.Press(VK_END);
+    CHECK(user.Find(L"Status bar details").visible());
+    CHECK(user.Click(L"Status bar details") && !user.settings.statusBar.stats);
+    user.Press(VK_HOME);
+    CHECK(user.Find(L"Last used view").visible() && !user.Find(L"Status bar details").visible());
+    for (int i = 0; i < 9; ++i) {  // the page follows the focus
+        user.Press(VK_TAB);
+        const auto focused = user.Focused();
+        CHECK(user.Find(focused).visible());
+    }
+
+    // Also when Tab comes faster than the page moves.
+    nmf::kit::Ui::Input tab;
+    tab.key = VK_TAB;
+    for (int count = 13; count <= 26; ++count) {
+        SettingsPageUser hasty(280);
+        for (int i = 0; i < count; ++i) {
+            hasty.Look(tab, 1);
+        }
+        hasty.Look();
+        const auto& focused = hasty.Find(hasty.Focused());
+        CHECK(!focused.scrolls || (focused.area.y >= 0 && focused.area.bottom() <= 280 - nmf::SettingsPage::kFooterHeight));
+    }
+
+    // A letter opens a field that is out of sight and brings it back.
+    user.Focus(L"Markdown extensions");
+    user.Press(VK_END);
+    CHECK(!user.Find(L"Markdown extensions").visible());
+    CHECK(!user.Type(L'x') && user.ui.textEdit() && !user.lostTextEdit);
+    CHECK(user.Find(L"Markdown extensions").visible());
+    nmf::kit::Ui::Input wheel;
+    wheel.mouse = {100, 100};
+    wheel.wheel = -20;
+    user.Look(wheel);
+    CHECK(user.lostTextEdit);
+}
+
 }  // namespace
 
 int main() {
     TestExtensionDetection();
     TestSettingsDefaultsAndRoundTrip();
+    TestSplitExtensions();
     TestTextDecoding();
     TestMarkdownRender();
     TestMarkdownRenderSourcepos();
@@ -1010,6 +1280,10 @@ int main() {
     TestFrontmatterRendering();
     TestRendererThemes();
     TestWebViewUserDataFolder();
+    TestSettingsPageShowsAndChangesEverySetting();
+    TestSettingsPageTextFields();
+    TestSettingsPageKeyboardAndButtons();
+    TestSettingsPageInLowWindow();
     if (g_failures != 0) {
         std::cerr << g_failures << " check(s) failed\n";
         return 1;

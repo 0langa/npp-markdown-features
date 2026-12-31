@@ -13,7 +13,7 @@
 #include "plugin/TableEditingController.h"
 #include "rendering/WebViewHost.h"
 #include "ui/OutlinePanel.h"
-#include "ui/SettingsDialog.h"
+#include "ui/SettingsWindow.h"
 #include "ui/StatusLine.h"
 #include "ui/ToolbarIcon.h"
 
@@ -67,6 +67,7 @@ nmf::FeatureRegistry g_features;
 nmf::MarkdownViewFeature* g_markdownFeature = nullptr;
 nmf::WebViewHost g_webView;
 nmf::OutlinePanel g_outlinePanel;
+nmf::SettingsWindow g_settingsWindow;
 nmf::ListEditingController g_listEditing;
 nmf::TableEditingController g_tableEditing;
 nmf::FormattingController g_formatting;
@@ -112,12 +113,29 @@ void SyncExportRendererSettings() {
     g_export.Renderer().SetCustomCss(nmf::ReadTextFile(g_settings.markdownView.customCssPath));
 }
 
+// Including what the feature and the preview know better: view and zoom.
+nmf::AppSettings CurrentSettings() {
+    auto settings = g_settings;
+    if (g_markdownFeature != nullptr) {
+        g_markdownFeature->SaveSettings(settings);
+        settings.markdownView.zoom = g_webView.ZoomFactor();
+    }
+    return settings;
+}
+
 void SaveSettings() {
     if (g_settingsStore && g_markdownFeature) {
-        g_markdownFeature->SaveSettings(g_settings);
-        g_settings.markdownView.zoom = g_webView.ZoomFactor();
+        g_settings = CurrentSettings();
         g_settingsStore->Save(g_settings);
+        g_settingsWindow.Refresh();
     }
+}
+
+void ApplyTypingSettings() {
+    g_listEditing.SetSmartEnterEnabled(g_settings.listEditing.smartEnter);
+    g_tableEditing.SetSmartTabEnabled(g_settings.tableEditing.smartTab);
+    g_links.SetPasteUrlEnabled(g_settings.linkTools.pasteUrlAsLink);
+    nmf::npp::SetMenuChecked(g_nppData._nppHandle, g_funcItems[kSmartTypingIndex]._cmdID, g_settings.listEditing.smartEnter);
 }
 
 bool ActiveDocumentIsMarkdown(const nmf::ActiveDocument& document) {
@@ -334,6 +352,9 @@ LRESULT CALLBACK CommandSubclassProc(HWND hwnd, UINT message, WPARAM wParam, LPA
     if (g_initialized && message == nmf::npp::NPPM_MENUCOMMAND && HandleCommand(static_cast<UINT>(lParam), false)) {
         return TRUE;
     }
+    if (message == WM_SHOWWINDOW && lParam == 0) {
+        g_settingsWindow.HandleNppVisibility(wParam != FALSE);
+    }
     return ::DefSubclassProc(hwnd, message, wParam, lParam);
 }
 
@@ -364,6 +385,40 @@ void OnPreviewUnavailable(HRESULT reason) {
     const auto message = std::wstring(L"The preview needs the Microsoft Edge WebView2 Runtime, which could not start (") + code
         + L").\n\nInstall it from https://developer.microsoft.com/microsoft-edge/webview2/ and try again.";
     ::MessageBox(g_nppData._nppHandle, message.c_str(), kPluginName, MB_OK | MB_ICONERROR);
+}
+
+// Puts settings changed by the user into effect.
+void ApplySettings(const nmf::AppSettings& settings) {
+    const auto before = CurrentSettings().markdownView;
+    const auto& view = settings.markdownView;
+    g_settings = settings;
+    if (view.startupMode != before.startupMode || view.extensions != before.extensions || view.theme != before.theme || view.customCssPath != before.customCssPath) {
+        g_markdownFeature->UpdateSettings(view);
+    }
+    if (view.extensions != before.extensions || view.theme != before.theme || view.customCssPath != before.customCssPath) {
+        SyncExportRendererSettings();
+        g_features.DispatchCommand(PluginCommand::RefreshRenderedView, ActiveDocument());
+    }
+    if (view.zoom != before.zoom) {
+        g_webView.SetZoomFactor(view.zoom);
+    }
+    ApplyTypingSettings();
+    if (settings.outline.visible && !g_outlinePanel.IsVisible()) {
+        g_outlinePanel.Show();
+    } else if (!settings.outline.visible && g_outlinePanel.IsVisible()) {
+        g_outlinePanel.Hide();
+    }
+    UpdateDocumentInfo();
+    SaveSettings();
+}
+
+void ReloadCustomCss() {
+    if (nmf::ReadTextFile(g_settings.markdownView.customCssPath) == g_export.Renderer().CustomCss()) {
+        return;
+    }
+    g_markdownFeature->UpdateSettings(g_markdownFeature->Settings());
+    SyncExportRendererSettings();
+    g_features.DispatchCommand(PluginCommand::RefreshRenderedView, ActiveDocument());
 }
 
 void EnsureInitialized() {
@@ -410,6 +465,9 @@ void EnsureInitialized() {
             ShowMessage(g_links.OpenTarget(ActiveDocument().path, target));
         },
         OnPreviewUnavailable,
+        []() {
+            g_settingsWindow.Refresh();
+        },
     });
     g_outlinePanel.Initialize(g_nppData._nppHandle, kOutlineIndex);
     g_outlinePanel.SetJumpCallback(JumpToLine);
@@ -418,15 +476,13 @@ void EnsureInitialized() {
         nmf::npp::SetMenuChecked(g_nppData._nppHandle, g_funcItems[kOutlineIndex]._cmdID, visible);
         SaveSettings();
     });
+    g_settingsWindow.Initialize(g_nppData._nppHandle, g_settingsStore->Path(), {CurrentSettings, ApplySettings, ReloadCustomCss});
 
     EnsureScintillaSubclassed();
     ::SetWindowSubclass(g_nppData._nppHandle, CommandSubclassProc, kScintillaSubclassId, 0);
-    g_listEditing.SetSmartEnterEnabled(g_settings.listEditing.smartEnter);
-    g_tableEditing.SetSmartTabEnabled(g_settings.tableEditing.smartTab);
-    g_links.SetPasteUrlEnabled(g_settings.linkTools.pasteUrlAsLink);
+    ApplyTypingSettings();
     g_webView.SetZoomFactor(g_settings.markdownView.zoom);
     SyncExportRendererSettings();
-    nmf::npp::SetMenuChecked(g_nppData._nppHandle, g_funcItems[kSmartTypingIndex]._cmdID, g_settings.listEditing.smartEnter);
 
     g_initialized = true;
     g_features.NotifyDocumentChanged(ActiveDocument());
@@ -474,13 +530,10 @@ void RenumberList() {
 void ToggleSmartTyping() {
     EnsureInitialized();
     const bool enabled = !g_listEditing.SmartEnterEnabled();
-    g_listEditing.SetSmartEnterEnabled(enabled);
-    g_tableEditing.SetSmartTabEnabled(enabled);
-    g_links.SetPasteUrlEnabled(enabled);
     g_settings.listEditing.smartEnter = enabled;
     g_settings.tableEditing.smartTab = enabled;
     g_settings.linkTools.pasteUrlAsLink = enabled;
-    nmf::npp::SetMenuChecked(g_nppData._nppHandle, g_funcItems[kSmartTypingIndex]._cmdID, enabled);
+    ApplyTypingSettings();
     SaveSettings();
 }
 
@@ -638,20 +691,8 @@ void CheckLinksCommand() {
 
 void OpenSettings() {
     EnsureInitialized();
-    if (g_markdownFeature == nullptr || g_settingsStore == nullptr) {
-        return;
-    }
-    SaveSettings();  // the dialog starts from the current zoom and mode
-    auto settings = g_settings;
-    if (!nmf::ShowSettingsDialog(g_nppData._nppHandle, settings, g_settingsStore->Path())) {
-        return;
-    }
-    g_settings = settings;
-    g_markdownFeature->UpdateSettings(settings.markdownView);
-    SyncExportRendererSettings();
-    g_features.DispatchCommand(PluginCommand::RefreshRenderedView, ActiveDocument());
-    UpdateDocumentInfo();
-    SaveSettings();
+    SaveSettings();  // the window leads to the file, so there has to be one
+    g_settingsWindow.Show();
 }
 
 void SetCommand(int index, const wchar_t* name, nmf::npp::PFUNCPLUGINCMD callback, nmf::npp::ShortcutKey* shortcut = nullptr, bool checked = false) {
@@ -846,6 +887,7 @@ void NotifyFileSaved() {
 }
 
 void Shutdown() {
+    g_settingsWindow.Destroy();
     SaveSettings();
     RemoveScintillaSubclass();
     ::RemoveWindowSubclass(g_nppData._nppHandle, CommandSubclassProc, kScintillaSubclassId);
@@ -915,6 +957,7 @@ extern "C" __declspec(dllexport) void beNotified(nmf::npp::SCNotification* notif
             break;
         case nmf::npp::NPPN_DARKMODECHANGED:
             g_outlinePanel.HandleDarkModeChanged();
+            g_settingsWindow.HandleDarkModeChanged();
             break;
         case nmf::npp::NPPN_SHUTDOWN:
             Shutdown();

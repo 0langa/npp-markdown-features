@@ -12,6 +12,14 @@ instance before tagging.
 
 ### Changed
 
+- **New settings window** with every setting in one place, including those that were only in
+  the settings file: continuing lists, Tab in tables, pasting web addresses as links and the
+  zoom of the preview. The document outline can be switched there as well. Changes take
+  effect at once, and the window can stay open beside the editor. A CSS file that has
+  changed is read again when you come back to the window. It has the colors of Notepad++,
+  light or dark. Existing settings are kept.
+- The Markdown extensions may also be separated by semicolons or spaces, and `*.md` works
+  like `.md`.
 - **The license is now GPL-3.0**, the one Notepad++ has. Versions up to 1.1.1 stay under the
   MIT License. Exported pages and copied HTML may be used for anything, see
   [NOTICE.md](NOTICE.md).

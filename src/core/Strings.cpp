@@ -143,17 +143,14 @@ std::wstring Trim(const std::wstring& value) {
 }
 
 std::vector<std::wstring> SplitExtensions(const std::wstring& value) {
+    // Commas, but "*.md; *.txt" and the like are easily typed as well.
+    constexpr wchar_t separators[] = L",;* \t";
     std::vector<std::wstring> extensions;
-    std::wstring current;
-    std::wstringstream stream(value);
-    while (std::getline(stream, current, L',')) {
-        current = Trim(current);
-        if (!current.empty()) {
-            if (current.front() != L'.') {
-                current.insert(current.begin(), L'.');
-            }
-            extensions.push_back(ToLower(current));
-        }
+    for (size_t start = value.find_first_not_of(separators); start != std::wstring::npos;) {
+        const size_t end = value.find_first_of(separators, start);
+        const auto extension = ToLower(value.substr(start, end - start));
+        extensions.push_back(extension.front() == L'.' ? extension : L"." + extension);
+        start = value.find_first_not_of(separators, end);
     }
     if (extensions.empty()) {
         extensions = {L".md", L".markdown"};
