@@ -14,6 +14,17 @@ version 3:
 > pages and copied HTML for any purpose and without any conditions. You need not follow the
 > terms of the GNU General Public License for it.
 
+## Microsoft's WebView2 loader
+
+The plugin contains the loader from Microsoft's WebView2 SDK. The SDK has a BSD license, but it
+contains the loader only as a binary, so nobody can pass on the source code of it. For this there
+is a second additional permission under section 7 of the GNU General Public License, version 3:
+
+> If you modify Markdown Features, or any covered work, by linking or combining it with the
+> WebView2 loader from Microsoft's WebView2 SDK (or a modified version of that loader), containing
+> parts covered by the terms of the license of that SDK, the licensors of Markdown Features grant
+> you additional permission to convey the resulting work.
+
 ## Parts under the MIT License
 
 Versions up to 1.1.1 were published under the MIT License below and stay under it. So do two
