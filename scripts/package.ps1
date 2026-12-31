@@ -51,6 +51,7 @@ New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item -LiteralPath $dll -Destination (Join-Path $stage 'NppMarkdownFeatures.dll') -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination $stage -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $stage -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot 'NOTICE.md') -Destination $stage -Force
 
 # The libraries inside the DLL ask for their license texts to come along.
 $licenses = [ordered]@{
@@ -60,10 +61,16 @@ $licenses = [ordered]@{
     'Mermaid'              = 'third_party\mermaid\LICENSE'
     'Microsoft WebView2 SDK' = "build\$Architecture\_deps\nuget\Microsoft.Web.WebView2\LICENSE.txt"
 }
-$notices = foreach ($library in $licenses.Keys) {
+$notices = @(foreach ($library in $licenses.Keys) {
     $text = Get-Content -LiteralPath (Join-Path $repoRoot $licenses[$library]) -Raw -Encoding UTF8
     "$library`r`n$('=' * $library.Length)`r`n`r`n$($text.Trim() -replace '\r?\n', "`r`n")`r`n`r`n"
+})
+# Mermaid lists the notices of the libraries in it at the top of its own file.
+$mermaid = Get-Content -LiteralPath (Join-Path $repoRoot 'third_party\mermaid\mermaid.min.js') -Raw -Encoding UTF8
+if ($mermaid -notmatch '(?s)\A/\*!\s*(Third-party notices.+?)\s*\*/') {
+    throw 'mermaid.min.js does not begin with the notices of the libraries in it any more'
 }
+$notices += "$($Matches[1] -replace '\r?\n', "`r`n")`r`n"
 $notices -join "`r`n" | Set-Content -LiteralPath (Join-Path $stage 'THIRD-PARTY-LICENSES.txt') -Encoding UTF8 -NoNewline
 
 $zip = Join-Path $dist "NppMarkdownFeatures-v$version-win-$Architecture.zip"

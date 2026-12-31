@@ -52,7 +52,7 @@ BEGIN
             VALUE "FileDescription", "Markdown Features plugin for Notepad++"
             VALUE "FileVersion", NMF_VERSION_STRING
             VALUE "InternalName", "NppMarkdownFeatures"
-            VALUE "LegalCopyright", "MIT License"
+            VALUE "LegalCopyright", "0langa, GPL-3.0"
             VALUE "OriginalFilename", "NppMarkdownFeatures.dll"
             VALUE "ProductName", "NppMarkdownFeatures"
             VALUE "ProductVersion", NMF_VERSION_STRING
