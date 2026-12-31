@@ -2,12 +2,12 @@
 
 [![Latest release](https://img.shields.io/github/v/release/0langa/npp-markdown-features?sort=semver)](https://github.com/0langa/npp-markdown-features/releases/latest)
 [![Windows Build](https://github.com/0langa/npp-markdown-features/actions/workflows/windows-build.yml/badge.svg)](https://github.com/0langa/npp-markdown-features/actions/workflows/windows-build.yml)
-[![License: MIT](https://img.shields.io/github/license/0langa/npp-markdown-features)](LICENSE)
+[![License: GPL-3.0](https://img.shields.io/github/license/0langa/npp-markdown-features)](LICENSE)
 ![Platform: Windows x64, x86 and ARM64](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20x86%20%7C%20ARM64-blue)
 
 An all-in-one Markdown plugin for Notepad++ — rendering, navigation, editing assistance, tables, links, export, and cleanup in a single native plugin with one menu and one settings file.
 
-Version **1.1.1** · Windows x64, x86 and ARM64 · MIT licensed · requires the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11).
+Version **1.2.0** · Windows x64, x86 and ARM64 · GPL-3.0 · requires the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11).
 
 ## Finding text and editing in preview
 
@@ -67,4 +67,6 @@ See [CHANGELOG.md](CHANGELOG.md) for the full version history.
 
 ## License
 
-MIT (plugin). Bundled highlight.js is BSD-3-Clause and Mermaid is MIT; cmark-gfm is MIT/BSD-style. The release zip contains the license texts of all bundled libraries in `THIRD-PARTY-LICENSES.txt`.
+[GPL-3.0](LICENSE) from version 1.2.0 on. Versions up to 1.1.1 stay under the MIT License, and so do two contributions by [@soft4rum](https://github.com/soft4rum). Whatever the plugin writes into exported pages and copied HTML may be used for anything, without conditions. [NOTICE.md](NOTICE.md) has the exact words.
+
+Bundled highlight.js is BSD-3-Clause and Mermaid is MIT; cmark-gfm is MIT/BSD-style. The release zip contains the license texts of all bundled libraries in `THIRD-PARTY-LICENSES.txt`.
